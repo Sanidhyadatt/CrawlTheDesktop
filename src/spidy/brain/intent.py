@@ -214,9 +214,21 @@ class IntentClassifier:
         ) or lower == "time":
             return IntentResult(intent="time", confidence=0.93, raw_text=text)
 
-        # 15. Screen reading / vision
+        # 15. Screen reading / vision (including follow-ups like "what about now", "look again", etc.)
         if re.search(
-            r"\b(?:what(?:'s|\s+is)\s+on\s+(?:my\s+)?screen|read\s+(?:my\s+)?screen|look\s+at\s+this|describe\s+(?:my\s+)?screen|what\s+am\s+i\s+looking\s+at)\b",
+            r"\b(?:"
+            r"what(?:'s|\s+is)\s+on\s+(?:my\s+)?screen"
+            r"|read\s+(?:my\s+)?screen"
+            r"|look\s+at\s+this"
+            r"|describe\s+(?:my\s+)?screen"
+            r"|what\s+am\s+i\s+looking\s+at"
+            r"|what\s+about\s+now"
+            r"|read\s+again"
+            r"|new\s+screen"
+            r"|look\s+again"
+            r"|what\s+changed"
+            r"|check\s+(?:my\s+)?screen"
+            r")\b",
             lower,
         ):
             return IntentResult(intent="screen_read", confidence=0.94, raw_text=text)

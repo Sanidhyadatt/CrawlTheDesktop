@@ -197,3 +197,174 @@ def test_live_screen_toggle_in_dashboard_and_pet_menu(qapp: object, tmp_path: Pa
         pet.close()
         dash.close()
         bridge.stop()
+
+
+def test_ocr_engine_single_lazy_reader_and_wide_image_downscaling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_reader = MagicMock()
+    mock_reader.readtext.side_effect = [["First frame"], ["Second frame"]]
+    reader_ctor = MagicMock(return_value=mock_reader)
+    mock_easyocr = SimpleNamespace(Reader=reader_ctor)
+
+    monkeypatch.setattr("spidy.vision.ocr.importlib.import_module", lambda name: mock_easyocr)
+
+    ocr = OCREngine(languages=("en",), max_width=1280)
+    assert ocr.extract_text_sync(b"\x89PNG_1") == "First frame"
+    assert ocr.extract_text_sync(b"\x89PNG_2") == "Second frame"
+
+    # EasyOCR Reader must be instantiated ONLY ONCE with gpu=False, verbose=False
+    reader_ctor.assert_called_once_with(["en"], gpu=False, verbose=False)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "what's on my screen",
+        "read my screen",
+        "look at this",
+        "what about now",
+        "read again",
+        "new screen",
+        "look again",
+        "what changed",
+        "what am i looking at",
+    ],
+)
+def test_broadened_screen_skill_trigger_phrases(phrase: str) -> None:
+    from spidy.brain.decision import DecisionEngine, DecisionRoute
+    from spidy.brain.intent import IntentClassifier
+
+    intent = IntentClassifier().classify(phrase)
+    assert intent.intent == "screen_read"
+    decision = DecisionEngine().decide(intent)
+    assert decision.route is DecisionRoute.SKILL
+    assert decision.skill_name == "screen"
+
+
+async def test_vision_manager_fresh_uncached_capture_logging_and_trust_only_this_prompt(
+    event_bus: EventBus,
+) -> None:
+    from io import StringIO
+
+    from loguru import logger
+
+    log_stream = StringIO()
+    sink_id = logger.add(log_stream, level="INFO", format="{message}")
+
+    frames = iter([b"\x89PNG_FRAME_A", b"\x89PNG_FRAME_B"])
+    texts = iter(["Screen A: Calculator", "Screen B: Spotify Playlist"])
+    titles = iter(
+        [
+            WindowInfo(title="Calculator", process_name="calc.exe"),
+            WindowInfo(title="Spotify", process_name="Spotify.exe"),
+        ]
+    )
+
+    mock_shot = MagicMock(spec=ScreenshotEngine)
+
+    async def _fresh_capture(*, region=None, monitor_index=1) -> bytes:
+        return next(frames)
+
+    mock_shot.capture = _fresh_capture
+
+    mock_ocr = MagicMock(spec=OCREngine)
+
+    async def _fresh_ocr(image_bytes: bytes) -> str:
+        return next(texts)
+
+    mock_ocr.extract_text = _fresh_ocr
+
+    mock_win = MagicMock(spec=ActiveWindowObserver)
+    mock_win.observe.side_effect = lambda ignore_self=True: next(titles)
+
+    vision = VisionManager(
+        config=VisionConfig(),
+        event_bus=event_bus,
+        screenshot_engine=mock_shot,
+        ocr_engine=mock_ocr,
+        window_observer=mock_win,
+    )
+
+    try:
+        first = await vision.describe_screen()
+        second = await vision.describe_screen()
+
+        assert first["hash"] != second["hash"]
+        assert first["window_title"] == "Calculator"
+        assert second["window_title"] == "Spotify"
+        assert "[CURRENT SCREEN CAPTURE - TRUST ONLY THIS]" in second["llm_block"]
+        assert "Ignore any earlier screen descriptions" in second["llm_block"]
+
+        log_output = log_stream.getvalue()
+        assert "[VISION] window='Calculator'" in log_output
+        assert "[VISION] window='Spotify'" in log_output
+        assert "hash=" in log_output
+        assert "ocr_s=" in log_output
+        assert "chars=" in log_output
+        assert "sample=" in log_output
+    finally:
+        logger.remove(sink_id)
+
+
+async def test_brain_live_screen_wraps_prompt_with_trust_only_this(
+    event_bus: EventBus,
+) -> None:
+    captured_prompts: list[str] = []
+
+    class _CaptureLLM(LLMProvider):
+        @property
+        def name(self) -> str:
+            return "mock_ollama"
+
+        @property
+        def is_local(self) -> bool:
+            return True
+
+        async def chat(
+            self,
+            messages: list[LLMMessage],
+            *,
+            model: str | None = None,
+            temperature: float | None = None,
+        ) -> LLMResponse:
+            captured_prompts.append(messages[0].content)
+            return LLMResponse(content="You are viewing VS Code.", model="qwen2.5:1.5b", provider="mock")
+
+        async def health_check(self) -> bool:
+            return True
+
+    mock_vision = MagicMock(spec=VisionManager)
+
+    async def _fake_describe(*, active_window_only=False, live_mode=False) -> dict[str, object]:
+        from spidy.vision.manager import format_current_screen_block
+
+        return {
+            "window_title": "VS Code",
+            "summary": "Active Window: VS Code",
+            "llm_block": format_current_screen_block(
+                window_title="VS Code",
+                process_name="Code.exe",
+                ocr_text="def hello(): pass",
+            ),
+        }
+
+    mock_vision.describe_screen = _fake_describe
+
+    brain = Brain(
+        event_bus=event_bus,
+        llm_router=LLMRouter(providers=[_CaptureLLM()], event_bus=event_bus),
+        skill_registry=SkillRegistry(event_bus=event_bus),
+        vision=mock_vision,
+        live_screen_enabled=True,
+    )
+    brain.attach()
+
+    await event_bus.publish(UserInputEvent(text="Explain the function I have open", session_id="s-live"))
+
+    assert len(captured_prompts) == 1
+    assert "[CURRENT SCREEN CAPTURE - TRUST ONLY THIS]" in captured_prompts[0]
+    assert "def hello(): pass" in captured_prompts[0]
+    assert "Ignore any earlier screen descriptions" in captured_prompts[0]
+
+    brain.detach()

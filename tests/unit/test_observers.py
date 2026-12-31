@@ -136,3 +136,47 @@ async def test_observer_manager_poll_immutable_snapshot_and_spidy_core_wiring(
     finally:
         await core.stop()
         assert mgr.is_running is False
+
+
+def test_active_window_observer_skips_spidy_own_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    self_pid = os.getpid()
+    windows = {
+        100: ("Spidy Dashboard", self_pid, (0, 0, 440, 560)),
+        200: ("YouTube - Google Chrome", 4321, (0, 0, 1920, 1080)),
+    }
+
+    def _enum_windows(cb, _extra) -> None:
+        for hwnd in (100, 200):
+            if cb(hwnd, None) is False:
+                break
+
+    mock_win32gui = SimpleNamespace(
+        GetForegroundWindow=lambda: 100,
+        GetWindowText=lambda h: windows[h][0],
+        GetWindowRect=lambda h: windows[h][2],
+        EnumWindows=_enum_windows,
+        IsWindowVisible=lambda h: True,
+        IsIconic=lambda h: False,
+    )
+    mock_win32process = SimpleNamespace(GetWindowThreadProcessId=lambda h: (1, windows[h][1]))
+    mock_psutil = SimpleNamespace(
+        Process=lambda pid: SimpleNamespace(name=lambda: "chrome.exe" if pid == 4321 else "python.exe")
+    )
+
+    monkeypatch.setattr(
+        "spidy.observers.active_window.importlib.import_module",
+        lambda name: {
+            "win32gui": mock_win32gui,
+            "win32process": mock_win32process,
+            "psutil": mock_psutil,
+        }[name],
+    )
+
+    info = ActiveWindowObserver().observe(ignore_self=True)
+    assert info.title == "YouTube - Google Chrome"
+    assert info.process_name == "chrome.exe"
+    assert info.pid == 4321

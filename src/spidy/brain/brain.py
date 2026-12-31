@@ -137,9 +137,11 @@ class Brain:
 
         if self.live_screen_enabled and self.vision is not None and hasattr(self.vision, "describe_screen"):
             screen_info = await self.vision.describe_screen(live_mode=True)
-            screen_summary = str(screen_info.get("summary", "")).strip()
-            if screen_summary:
-                context_blocks.append(f"Live screen context:\n{screen_summary}")
+            screen_block = str(
+                screen_info.get("llm_block") or screen_info.get("summary", "")
+            ).strip()
+            if screen_block:
+                context_blocks.append(screen_block)
 
         if context_blocks and messages:
             enriched_system = messages[0].content + "\n\n" + "\n\n".join(context_blocks)
