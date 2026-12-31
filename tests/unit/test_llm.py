@@ -49,12 +49,14 @@ async def test_ollama_client_chat_success_mocked(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr("spidy.llm.ollama_client.urllib.request.urlopen", _fake_urlopen)
 
-    client = OllamaClient(base_url="http://localhost:11434", model="llama3.2:3b")
+    client = OllamaClient()
     resp = await client.chat([LLMMessage(role="user", content="Hi")])
 
-    assert captured_req["url"] == "http://localhost:11434/api/chat"
+    assert captured_req["url"] == "http://127.0.0.1:11434/api/chat"
     assert captured_req["body"]["model"] == "llama3.2:3b"
     assert captured_req["body"]["stream"] is False
+    assert captured_req["body"]["options"]["num_ctx"] == 2048
+    assert captured_req["body"]["options"]["num_gpu"] == 0
     assert resp.content == "Hello from mocked Ollama!"
     assert resp.provider == "ollama"
     assert resp.model == "llama3.2:3b"

@@ -50,10 +50,12 @@ class LLMConfig(BaseModel):
     """Local-first LLM provider configuration (Ollama primary default)."""
 
     provider: str = "ollama"
-    ollama_base_url: str = "http://localhost:11434"
+    ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2:3b"
     timeout_seconds: float = Field(default=30.0, gt=0)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    num_ctx: int = Field(default=2048, ge=128)
+    num_gpu: int = Field(default=0, ge=0)
 
 
 def default_app_data_dir() -> Path:

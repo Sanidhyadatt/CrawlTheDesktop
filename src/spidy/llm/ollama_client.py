@@ -22,16 +22,20 @@ class OllamaClient(LLMProvider):
 
     def __init__(
         self,
-        base_url: str = "http://localhost:11434",
+        base_url: str = "http://127.0.0.1:11434",
         model: str = "llama3.2:3b",
         *,
         timeout_seconds: float = 30.0,
         temperature: float = 0.7,
+        num_ctx: int = 2048,
+        num_gpu: int = 0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._timeout_seconds = timeout_seconds
         self._temperature = temperature
+        self._num_ctx = num_ctx
+        self._num_gpu = num_gpu
 
     @classmethod
     def from_config(cls, config: LLMConfig) -> OllamaClient:
@@ -41,6 +45,8 @@ class OllamaClient(LLMProvider):
             model=config.ollama_model,
             timeout_seconds=config.timeout_seconds,
             temperature=config.temperature,
+            num_ctx=config.num_ctx,
+            num_gpu=config.num_gpu,
         )
 
     @property
@@ -114,7 +120,11 @@ class OllamaClient(LLMProvider):
             "model": target_model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
-            "options": {"temperature": target_temp},
+            "options": {
+                "temperature": target_temp,
+                "num_ctx": self._num_ctx,
+                "num_gpu": self._num_gpu,
+            },
         }
 
         start = time.perf_counter()
