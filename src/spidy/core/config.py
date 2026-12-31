@@ -56,12 +56,17 @@ class LLMConfig(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
 
-def default_models_dir() -> Path:
-    """Resolve the default local model cache directory (%APPDATA%\\Spidy\\models on Windows)."""
+def default_app_data_dir() -> Path:
+    """Resolve the default local Spidy data directory (%APPDATA%\\Spidy on Windows)."""
     appdata = os.environ.get("APPDATA")
     if appdata:
-        return Path(appdata) / "Spidy" / "models"
-    return Path.home() / ".local" / "share" / "spidy" / "models"
+        return Path(appdata) / "Spidy"
+    return Path.home() / ".local" / "share" / "spidy"
+
+
+def default_models_dir() -> Path:
+    """Resolve the default local model cache directory (%APPDATA%\\Spidy\\models on Windows)."""
+    return default_app_data_dir() / "models"
 
 
 class VoiceConfig(BaseModel):
@@ -85,6 +90,45 @@ class VoiceConfig(BaseModel):
         return default_models_dir()
 
 
+class ObserversConfig(BaseModel):
+    """Desktop context observers configuration (M2)."""
+
+    enabled: bool = True
+    poll_interval_seconds: float = Field(default=5.0, gt=0.1)
+    top_process_count: int = Field(default=5, ge=1, le=50)
+
+
+class MemoryConfig(BaseModel):
+    """3-Tier Memory Engine configuration (M8)."""
+
+    enabled: bool = True
+    db_path: str = ""
+    chroma_dir: str = ""
+    working_max_items: int = Field(default=20, ge=1)
+    semantic_enabled: bool = True
+    embedding_model: str = "all-MiniLM-L6-v2"
+    recall_top_k: int = Field(default=5, ge=1, le=20)
+
+    def resolved_db_path(self) -> Path:
+        if self.db_path.strip():
+            return Path(self.db_path).expanduser()
+        return default_app_data_dir() / "spidy_memory.db"
+
+    def resolved_chroma_dir(self) -> Path:
+        if self.chroma_dir.strip():
+            return Path(self.chroma_dir).expanduser()
+        return default_app_data_dir() / "chroma_memory"
+
+
+class VisionConfig(BaseModel):
+    """Screen capture and OCR configuration (M9)."""
+
+    enabled: bool = True
+    live_screen_enabled: bool = False
+    ocr_languages: list[str] = Field(default_factory=lambda: ["en"])
+    max_ocr_chars: int = Field(default=2000, ge=100)
+
+
 class SpidyConfig(BaseModel):
     """Root validated configuration schema for Spidy."""
 
@@ -94,6 +138,9 @@ class SpidyConfig(BaseModel):
     device: DeviceConfig = Field(default_factory=DeviceConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
+    observers: ObserversConfig = Field(default_factory=ObserversConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

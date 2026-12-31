@@ -170,7 +170,15 @@ class DecisionEngine:
                 reason="Write text to local clipboard.",
             )
 
-        # General conversation, thanks, farewell, status, etc. -> LLM_DIRECT
+        if intent == "screen_read":
+            return Decision(
+                route=DecisionRoute.SKILL,
+                intent=intent,
+                skill_name="screen",
+                reason="Describe active window and visible on-screen text.",
+            )
+
+        # General conversation, thanks, farewell, status, remember, etc. -> LLM_DIRECT
         return Decision(
             route=DecisionRoute.LLM_DIRECT,
             intent=intent,

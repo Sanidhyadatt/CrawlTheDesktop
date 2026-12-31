@@ -15,6 +15,7 @@ from spidy.core.events import (
     BaseEvent,
     BrainResponseReadyEvent,
     DashboardToggleEvent,
+    LiveScreenToggledEvent,
     PermissionRequestEvent,
     PetReactionEvent,
     TimerCompletedEvent,
@@ -39,6 +40,7 @@ class AsyncEventBridge(QObject):
     brain_thinking = Signal(bool)
     voice_state_changed = Signal(object)
     transcript_ready = Signal(object)
+    live_screen_toggled = Signal(object)
 
     def __init__(self, event_bus: EventBus, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -97,6 +99,7 @@ class AsyncEventBridge(QObject):
         self._event_bus.subscribe(DashboardToggleEvent, self._on_dashboard_toggle)
         self._event_bus.subscribe(VoiceStateChangedEvent, self._on_voice_state_changed)
         self._event_bus.subscribe(TranscriptReadyEvent, self._on_transcript_ready)
+        self._event_bus.subscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
         self._attached = True
 
     def _detach_subscribers(self) -> None:
@@ -110,6 +113,7 @@ class AsyncEventBridge(QObject):
         self._event_bus.unsubscribe(DashboardToggleEvent, self._on_dashboard_toggle)
         self._event_bus.unsubscribe(VoiceStateChangedEvent, self._on_voice_state_changed)
         self._event_bus.unsubscribe(TranscriptReadyEvent, self._on_transcript_ready)
+        self._event_bus.unsubscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
         self._attached = False
 
     def _on_user_input(self, event: UserInputEvent) -> None:
@@ -136,6 +140,9 @@ class AsyncEventBridge(QObject):
 
     def _on_transcript_ready(self, event: TranscriptReadyEvent) -> None:
         self.transcript_ready.emit(event)
+
+    def _on_live_screen_toggled(self, event: LiveScreenToggledEvent) -> None:
+        self.live_screen_toggled.emit(event)
 
     def submit_coro(self, coro: Coroutine[Any, Any, Any]) -> Future[Any]:
         """Schedule a coroutine on the background asyncio loop."""

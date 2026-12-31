@@ -68,6 +68,8 @@ class IntentClassifier:
         "clipboard_write",
         "clipboard_read",
         "app_launch",
+        "screen_read",
+        "remember",
         "chat",
     )
 
@@ -212,7 +214,30 @@ class IntentClassifier:
         ) or lower == "time":
             return IntentResult(intent="time", confidence=0.93, raw_text=text)
 
-        # 15. Fallback general chat
+        # 15. Screen reading / vision
+        if re.search(
+            r"\b(?:what(?:'s|\s+is)\s+on\s+(?:my\s+)?screen|read\s+(?:my\s+)?screen|look\s+at\s+this|describe\s+(?:my\s+)?screen|what\s+am\s+i\s+looking\s+at)\b",
+            lower,
+        ):
+            return IntentResult(intent="screen_read", confidence=0.94, raw_text=text)
+
+        # 16. Explicit memory / preference storage
+        rem_match = re.match(
+            r"^(?:remember(?:\s+that)?|please\s+remember(?:\s+that)?|don'?t\s+forget(?:\s+that)?)(?:\s*[:\-])?\s+(?P<fact>.+)$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if rem_match:
+            fact = rem_match.group("fact").strip()
+            if fact:
+                return IntentResult(
+                    intent="remember",
+                    confidence=0.93,
+                    entities={"fact": fact},
+                    raw_text=text,
+                )
+
+        # 17. Fallback general chat
         return IntentResult(intent="chat", confidence=0.60, raw_text=text)
 
     def _extract_timer_entities(self, text: str) -> dict[str, Any]:

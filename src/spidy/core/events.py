@@ -200,3 +200,36 @@ class VoiceControlEvent(BaseEvent):
     action: str
     muted: bool | None = None
     session_id: str = "ui-session"
+
+
+class DesktopContextUpdatedEvent(BaseEvent):
+    """Emitted when ObserverManager refreshes the immutable DesktopStateSnapshot."""
+
+    active_window_title: str = ""
+    active_process: str = ""
+    cpu_percent: float = 0.0
+    ram_percent: float = 0.0
+    battery_percent: float | None = None
+    disk_percent: float = 0.0
+
+
+class MemoryRecalledEvent(BaseEvent):
+    """Emitted when Brain recalls relevant memories for a user turn."""
+
+    session_id: str = "default"
+    query: str
+    result_count: int = 0
+
+
+class ScreenCapturedEvent(BaseEvent):
+    """Emitted after VisionManager captures and describes the current screen."""
+
+    window_title: str = ""
+    ocr_char_count: int = 0
+    live_mode: bool = False
+
+
+class LiveScreenToggledEvent(BaseEvent):
+    """Emitted when the user toggles Live Screen context on or off."""
+
+    enabled: bool

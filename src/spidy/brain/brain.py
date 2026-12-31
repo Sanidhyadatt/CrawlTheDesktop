@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+from uuid import uuid4
+
 from spidy.brain.conversation import ConversationManager
 from spidy.brain.decision import DecisionEngine
 from spidy.brain.intent import IntentClassifier
@@ -18,10 +21,16 @@ from spidy.core.events import (
     BrainResponseReadyEvent,
     DecisionMadeEvent,
     IntentClassifiedEvent,
+    LiveScreenToggledEvent,
+    MemoryRecalledEvent,
     UserInputEvent,
 )
+from spidy.llm.base import LLMMessage
 from spidy.llm.router import LLMRouter
 from spidy.skills.registry import SkillRegistry
+
+if TYPE_CHECKING:
+    from spidy.observers.manager import ObserverManager
 
 
 class Brain:
@@ -46,6 +55,9 @@ class Brain:
         vision: VisionInterface | None = None,
         knowledge: KnowledgeInterface | None = None,
         learning: LearningInterface | None = None,
+        observer_manager: ObserverManager | None = None,
+        live_screen_enabled: bool = False,
+        recall_top_k: int = 5,
     ) -> None:
         self._event_bus = event_bus
         self._llm_router = llm_router
@@ -58,6 +70,9 @@ class Brain:
             skill_registry=skill_registry,
             llm_router=llm_router,
         )
+        self._observer_manager = observer_manager
+        self._recall_top_k = recall_top_k
+        self.live_screen_enabled: bool = live_screen_enabled
 
         # Optional companion slots typed against brain ABCs (Rule 3)
         self.memory: MemoryInterface | None = memory
@@ -76,16 +91,60 @@ class Brain:
         return self._attached
 
     def attach(self) -> None:
-        """Subscribe Brain to UserInputEvent on EventBus."""
+        """Subscribe Brain to UserInputEvent and LiveScreenToggledEvent on EventBus."""
         if not self._attached:
             self._event_bus.subscribe(UserInputEvent, self.handle_user_input)
+            self._event_bus.subscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
             self._attached = True
 
     def detach(self) -> None:
         """Unsubscribe Brain from EventBus."""
         if self._attached:
             self._event_bus.unsubscribe(UserInputEvent, self.handle_user_input)
+            self._event_bus.unsubscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
             self._attached = False
+
+    def _on_live_screen_toggled(self, event: LiveScreenToggledEvent) -> None:
+        self.live_screen_enabled = bool(event.enabled)
+
+    async def _build_enriched_messages(self, session_id: str, user_text: str) -> list[LLMMessage]:
+        """Inject recalled memories, DesktopStateSnapshot, and optional Live Screen into LLM context."""
+        messages = self._conversation_manager.get_llm_messages(session_id)
+        context_blocks: list[str] = []
+
+        if self.memory is not None:
+            if hasattr(self.memory, "recall"):
+                recalled = await self.memory.recall(user_text, top_k=self._recall_top_k)
+            else:
+                recalled = await self.memory.retrieve(user_text, limit=self._recall_top_k)
+            if recalled:
+                await self._event_bus.publish(
+                    MemoryRecalledEvent(
+                        source="brain",
+                        session_id=session_id,
+                        query=user_text,
+                        result_count=len(recalled),
+                    )
+                )
+                lines = [f"- {item.get('content', '')}" for item in recalled if item.get("content")]
+                if lines:
+                    context_blocks.append("Relevant memories & user preferences:\n" + "\n".join(lines))
+
+        if self._observer_manager is not None:
+            summary = self._observer_manager.latest_snapshot.to_context_summary()
+            if summary:
+                context_blocks.append(f"Current desktop context: {summary}")
+
+        if self.live_screen_enabled and self.vision is not None and hasattr(self.vision, "describe_screen"):
+            screen_info = await self.vision.describe_screen(live_mode=True)
+            screen_summary = str(screen_info.get("summary", "")).strip()
+            if screen_summary:
+                context_blocks.append(f"Live screen context:\n{screen_summary}")
+
+        if context_blocks and messages:
+            enriched_system = messages[0].content + "\n\n" + "\n\n".join(context_blocks)
+            messages[0] = LLMMessage(role="system", content=enriched_system)
+        return messages
 
     async def handle_user_input(self, event: UserInputEvent) -> AssistantResponseEvent:
         """Process a single UserInputEvent and publish AssistantResponseEvent."""
@@ -124,6 +183,16 @@ class Brain:
             )
             return response_event
 
+        # Persist explicit user preferences/facts immediately into MemoryInterface
+        if intent_result.intent == "remember" and self.memory is not None:
+            fact = str(intent_result.entities.get("fact", "")).strip()
+            if fact:
+                await self.memory.store(
+                    f"pref:{uuid4().hex[:8]}",
+                    fact,
+                    metadata={"session_id": session_id, "kind": "preference"},
+                )
+
         self._conversation_manager.add_turn(session_id, "user", event.text)
 
         decision = self._decision_engine.decide(intent_result)
@@ -138,7 +207,7 @@ class Brain:
         )
 
         plan = self._planner.create_plan(decision)
-        messages = self._conversation_manager.get_llm_messages(session_id)
+        messages = await self._build_enriched_messages(session_id, event.text)
         exec_result = await self._tool_router.execute_plan(
             plan,
             session_id=session_id,
@@ -146,6 +215,15 @@ class Brain:
         )
 
         self._conversation_manager.add_turn(session_id, "assistant", exec_result.text)
+
+        if self.memory is not None and hasattr(self.memory, "record_episode"):
+            await self.memory.record_episode(
+                session_id=session_id,
+                user_utterance=event.text,
+                intent=intent_result.intent,
+                entities=dict(intent_result.entities),
+                response=exec_result.text,
+            )
 
         response_event = AssistantResponseEvent(
             source="brain",

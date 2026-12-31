@@ -11,8 +11,15 @@ from PySide6.QtWidgets import QApplication
 from spidy.brain.brain import Brain
 from spidy.core.config import ConfigManager
 from spidy.core.core import SpidyCore
-from spidy.core.events import DashboardToggleEvent, PetReactionEvent, VoiceStateChangedEvent
+from spidy.core.events import (
+    DashboardToggleEvent,
+    LiveScreenToggledEvent,
+    PetReactionEvent,
+    VoiceStateChangedEvent,
+)
 from spidy.llm.router import LLMRouter
+from spidy.memory.manager import MemoryManager
+from spidy.observers.manager import ObserverManager
 from spidy.skills.builtins import TimerSkill, register_builtin_skills
 from spidy.skills.registry import SkillRegistry
 from spidy.ui.bridge import AsyncEventBridge
@@ -22,6 +29,7 @@ from spidy.ui.games.rps import RockPaperScissorsWindow
 from spidy.ui.hotkey import GlobalHotkeyManager
 from spidy.ui.pet import DesktopPet
 from spidy.ui.tray import SystemTrayManager
+from spidy.vision.manager import VisionManager
 from spidy.voice.engine import VoiceEngine
 
 
@@ -39,6 +47,9 @@ class SpidyUIApp:
 
         self._core = SpidyCore(config_manager=ConfigManager(config_path=config_path))
         self._bridge = AsyncEventBridge(self._core.event_bus)
+        self._observer_manager: ObserverManager | None = None
+        self._memory_manager: MemoryManager | None = None
+        self._vision_manager: VisionManager | None = None
         self._brain: Brain | None = None
         self._voice: VoiceEngine | None = None
         self._timer_skill: TimerSkill | None = None
@@ -56,18 +67,42 @@ class SpidyUIApp:
         assert self._core.config is not None
 
         bus = self._core.event_bus
+        cfg = self._core.config
+
+        self._observer_manager = ObserverManager(event_bus=bus, config=cfg.observers)
+        if cfg.observers.enabled:
+            self._bridge.submit_coro(self._observer_manager.start())
+
+        self._memory_manager = MemoryManager(config=cfg.memory) if cfg.memory.enabled else None
+        self._vision_manager = (
+            VisionManager(config=cfg.vision, event_bus=bus) if cfg.vision.enabled else None
+        )
+
         router = LLMRouter(
-            llm_config=self._core.config.llm,
-            privacy_config=self._core.config.privacy,
+            llm_config=cfg.llm,
+            privacy_config=cfg.privacy,
             event_bus=bus,
         )
         registry = SkillRegistry(event_bus=bus)
-        registered = register_builtin_skills(registry, event_bus=bus)
+        registered = register_builtin_skills(
+            registry,
+            event_bus=bus,
+            vision_manager=self._vision_manager,
+        )
         timer_skill = registered.get("timer")
         if isinstance(timer_skill, TimerSkill):
             self._timer_skill = timer_skill
 
-        self._brain = Brain(event_bus=bus, llm_router=router, skill_registry=registry)
+        self._brain = Brain(
+            event_bus=bus,
+            llm_router=router,
+            skill_registry=registry,
+            memory=self._memory_manager,
+            vision=self._vision_manager,
+            observer_manager=self._observer_manager,
+            live_screen_enabled=cfg.vision.live_screen_enabled,
+            recall_top_k=cfg.memory.recall_top_k,
+        )
         self._brain.attach()
 
         self._voice = VoiceEngine(event_bus=bus, config=self._core.config.voice)
@@ -85,6 +120,11 @@ class SpidyUIApp:
         )
         self._pet.rps_game_requested.connect(self._open_rps_game)
         self._pet.block_puzzle_requested.connect(self._open_block_puzzle)
+        self._pet.live_screen_toggle_requested.connect(
+            lambda enabled: self._bridge.publish(
+                LiveScreenToggledEvent(source="pet", enabled=enabled)
+            )
+        )
         self._pet.quit_requested.connect(self.shutdown)
 
         # Wire Tray -> Pet / Dashboard / Quit
@@ -98,6 +138,9 @@ class SpidyUIApp:
         self._bridge.dashboard_toggled.connect(self._on_dashboard_toggled)
         self._bridge.pet_reaction.connect(self._on_pet_reaction)
         self._bridge.voice_state_changed.connect(self._on_voice_state_changed)
+        self._bridge.live_screen_toggled.connect(
+            lambda ev: self._pet.set_live_screen_enabled(ev.enabled) if self._pet else None
+        )
         self._dashboard.settings_updated.connect(self._on_settings_updated)
 
         if self._enable_hotkey:
@@ -161,6 +204,11 @@ class SpidyUIApp:
                 except Exception:  # noqa: BLE001
                     pass
             self._voice.detach()
+        if self._observer_manager is not None and self._bridge.is_running:
+            try:
+                self._bridge.submit_coro(self._observer_manager.stop()).result(timeout=3.0)
+            except Exception:  # noqa: BLE001
+                pass
         if self._brain is not None:
             self._brain.detach()
         if self._bridge.is_running:

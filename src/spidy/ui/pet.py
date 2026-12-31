@@ -284,6 +284,7 @@ class DesktopPet(QWidget):
     dashboard_toggle_requested = Signal()
     rps_game_requested = Signal()
     block_puzzle_requested = Signal()
+    live_screen_toggle_requested = Signal(bool)
     quit_requested = Signal()
 
     def __init__(
@@ -305,6 +306,7 @@ class DesktopPet(QWidget):
         self._last_drag_time: float = 0.0
         self._was_dragged = False
         self._voice_state: str = "sleeping"
+        self._live_screen_enabled: bool = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -389,6 +391,17 @@ class DesktopPet(QWidget):
         self._voice_state = getattr(state, "value", str(state)).lower()
         self.update()
 
+    @property
+    def is_live_screen_enabled(self) -> bool:
+        return self._live_screen_enabled
+
+    def set_live_screen_enabled(self, enabled: bool) -> None:
+        self._live_screen_enabled = bool(enabled)
+
+    def _toggle_live_screen_from_menu(self) -> None:
+        self._live_screen_enabled = not self._live_screen_enabled
+        self.live_screen_toggle_requested.emit(self._live_screen_enabled)
+
     def _on_tick(self) -> None:
         dt = 0.033
         self._anim_phase += dt * 6.0
@@ -427,6 +440,13 @@ class DesktopPet(QWidget):
         snack_action = QAction("Eat a Snack", menu)
         snack_action.triggered.connect(self._state_machine.trigger_snack)
         menu.addAction(snack_action)
+
+        live_label = (
+            "Live Screen: On" if self._live_screen_enabled else "Live Screen: Off"
+        )
+        live_action = QAction(live_label, menu)
+        live_action.triggered.connect(self._toggle_live_screen_from_menu)
+        menu.addAction(live_action)
 
         games_menu = menu.addMenu("Games")
         rps_action = QAction("Rock Paper Scissors", games_menu)

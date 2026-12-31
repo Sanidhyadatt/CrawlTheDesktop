@@ -39,3 +39,24 @@ voice:
   ptt_max_seconds: 8.0
   ptt_silence_seconds: 1.2
 
+observers:
+  enabled: true
+  poll_interval_seconds: 5.0
+  top_process_count: 5
+
+memory:
+  enabled: true
+  db_path: ""
+  chroma_dir: ""
+  working_max_items: 20
+  semantic_enabled: true
+  embedding_model: "all-MiniLM-L6-v2"
+  recall_top_k: 5
+
+vision:
+  enabled: true
+  live_screen_enabled: false
+  ocr_languages:
+    - en
+  max_ocr_chars: 2000
+

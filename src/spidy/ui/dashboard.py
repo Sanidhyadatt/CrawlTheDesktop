@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from spidy.core.config import SpidyConfig
 from spidy.core.events import (
     BrainResponseReadyEvent,
+    LiveScreenToggledEvent,
     PermissionDecisionEvent,
     PermissionRequestEvent,
     TimerCompletedEvent,
@@ -135,6 +136,7 @@ class DashboardOverlay(QWidget):
         self._drag_offset: QPointF | None = None
         self._voice_muted: bool = False
         self._mic_listening: bool = False
+        self._live_screen_enabled: bool = bool(self._config.vision.live_screen_enabled)
 
         self.setWindowTitle("Spidy Dashboard")
         self.setWindowFlags(
@@ -167,6 +169,10 @@ class DashboardOverlay(QWidget):
     @property
     def is_mic_listening(self) -> bool:
         return self._mic_listening
+
+    @property
+    def is_live_screen_enabled(self) -> bool:
+        return self._live_screen_enabled
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -289,6 +295,12 @@ class DashboardOverlay(QWidget):
         self._mute_btn.setToolTip("Mute / Unmute Spoken Replies")
         self._mute_btn.clicked.connect(self.toggle_mute)
 
+        self._live_screen_btn = QPushButton(
+            "Screen: Live" if self._live_screen_enabled else "Screen: Off"
+        )
+        self._live_screen_btn.setToolTip("Toggle Live Screen context for Spidy")
+        self._live_screen_btn.clicked.connect(self.toggle_live_screen)
+
         self._input = QLineEdit()
         self._input.setPlaceholderText("Ask Spidy anything or run a skill (e.g. 'help')...")
         self._input.returnPressed.connect(self.send_current_input)
@@ -297,6 +309,7 @@ class DashboardOverlay(QWidget):
 
         input_row.addWidget(self._mic_btn)
         input_row.addWidget(self._mute_btn)
+        input_row.addWidget(self._live_screen_btn)
         input_row.addWidget(self._input, stretch=1)
         input_row.addWidget(self._send_btn)
         layout.addLayout(input_row)
@@ -353,6 +366,7 @@ class DashboardOverlay(QWidget):
         self._bridge.timer_completed.connect(self._on_timer_completed)
         self._bridge.voice_state_changed.connect(self._on_voice_state_changed)
         self._bridge.transcript_ready.connect(self._on_transcript_ready)
+        self._bridge.live_screen_toggled.connect(self._on_live_screen_toggled)
 
     def add_message(self, role: str, text: str) -> None:
         """Append a styled chat bubble to the scrollable conversation area."""
@@ -497,6 +511,27 @@ class DashboardOverlay(QWidget):
     def _on_transcript_ready(self, event: TranscriptReadyEvent) -> None:
         if event.session_id == self._session_id and event.text.strip():
             self.add_message("user", event.text)
+
+    def toggle_live_screen(self) -> bool:
+        """Toggle Live Screen understanding on/off and publish LiveScreenToggledEvent."""
+        self._live_screen_enabled = not self._live_screen_enabled
+        self._live_screen_btn.setText(
+            "Screen: Live" if self._live_screen_enabled else "Screen: Off"
+        )
+        if self._bridge is not None and self._bridge.is_running:
+            self._bridge.publish(
+                LiveScreenToggledEvent(
+                    source="dashboard",
+                    enabled=self._live_screen_enabled,
+                )
+            )
+        return self._live_screen_enabled
+
+    def _on_live_screen_toggled(self, event: LiveScreenToggledEvent) -> None:
+        self._live_screen_enabled = bool(event.enabled)
+        self._live_screen_btn.setText(
+            "Screen: Live" if self._live_screen_enabled else "Screen: Off"
+        )
 
     def apply_settings(self) -> dict[str, Any]:
         """Collect settings from the Settings tab and emit settings_updated."""
