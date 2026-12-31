@@ -1,0 +1,135 @@
+"""Typed async event definitions for the Spidy EventBus."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class CoreState(str, Enum):
+    """Lifecycle states of SpidyCore."""
+
+    CREATED = "CREATED"
+    RUNNING = "RUNNING"
+    STOPPED = "STOPPED"
+
+
+class BaseEvent(BaseModel):
+    """Immutable base class for all typed events flowing through EventBus."""
+
+    model_config = ConfigDict(frozen=True)
+
+    event_id: str = Field(default_factory=lambda: uuid4().hex)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    source: str = "spidy"
+
+
+class LifecycleEvent(BaseEvent):
+    """Emitted whenever SpidyCore transitions between lifecycle states."""
+
+    previous_state: CoreState
+    current_state: CoreState
+
+
+class ConfigLoadedEvent(BaseEvent):
+    """Emitted after configuration is loaded and validated."""
+
+    config_path: str | None = None
+    environment: str = "development"
+
+
+class SystemErrorEvent(BaseEvent):
+    """Emitted when an unhandled exception occurs inside an event handler."""
+
+    error_type: str
+    message: str
+    origin_event_id: str | None = None
+
+
+class UserInputEvent(BaseEvent):
+    """Emitted when a user submits a message to Spidy."""
+
+    text: str
+    session_id: str = "default"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class IntentClassifiedEvent(BaseEvent):
+    """Emitted after IntentClassifier analyzes user input."""
+
+    session_id: str
+    intent: str
+    confidence: float
+    entities: dict[str, Any] = Field(default_factory=dict)
+
+
+class DecisionMadeEvent(BaseEvent):
+    """Emitted after DecisionEngine routes a user turn."""
+
+    session_id: str
+    route: str
+    intent: str
+    reason: str = ""
+
+
+class PermissionRequestEvent(BaseEvent):
+    """Emitted when a Tier 1+ skill requires user confirmation."""
+
+    request_id: str = Field(default_factory=lambda: uuid4().hex)
+    session_id: str = "default"
+    skill_name: str
+    tier: str
+    description: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class PermissionDecisionEvent(BaseEvent):
+    """Emitted in response to a PermissionRequestEvent."""
+
+    request_id: str
+    approved: bool
+    remember_for_session: bool = True
+
+
+class SkillExecutedEvent(BaseEvent):
+    """Emitted after a skill execution attempt completes."""
+
+    session_id: str = "default"
+    skill_name: str
+    tier: str
+    success: bool
+    output: str = ""
+    error: str | None = None
+
+
+class LLMResponseEvent(BaseEvent):
+    """Emitted after an LLM provider returns a completion."""
+
+    session_id: str = "default"
+    provider: str
+    model: str
+    content: str
+    latency_ms: float = 0.0
+
+
+class AssistantResponseEvent(BaseEvent):
+    """Emitted when Brain produces a final reply for the user."""
+
+    text: str
+    session_id: str = "default"
+    route: str = ""
+    intent: str = ""
+    skill_used: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TimerCompletedEvent(BaseEvent):
+    """Emitted when a scheduled timer finishes counting down."""
+
+    timer_id: str
+    label: str
+    duration_seconds: float

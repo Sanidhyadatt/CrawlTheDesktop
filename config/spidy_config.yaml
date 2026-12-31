@@ -1,0 +1,28 @@
+app:
+  name: spidy
+  environment: development
+  debug: false
+
+privacy:
+  local_only: true
+  allow_external_calls: false
+
+logging:
+  level: INFO
+  log_dir: logs
+  file_enabled: false
+  rotation: "10 MB"
+  retention: "7 days"
+  serialize: false
+
+device:
+  prefer_gpu: true
+  force_cpu: false
+
+llm:
+  provider: ollama
+  ollama_base_url: "http://localhost:11434"
+  ollama_model: "llama3.2:3b"
+  timeout_seconds: 30.0
+  temperature: 0.7
+

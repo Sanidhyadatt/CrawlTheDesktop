@@ -1,0 +1,175 @@
+"""Configuration management combining YAML, Pydantic v2 validation, and .env overrides."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import dotenv_values
+from pydantic import BaseModel, Field
+
+ENV_PREFIX = "SPIDY_"
+
+
+class AppConfig(BaseModel):
+    """General application settings."""
+
+    name: str = "spidy"
+    environment: Literal["development", "testing", "production"] = "development"
+    debug: bool = False
+
+
+class PrivacyConfig(BaseModel):
+    """Privacy & local-first guardrails."""
+
+    local_only: bool = True
+    allow_external_calls: bool = False
+
+
+class LoggingConfig(BaseModel):
+    """Loguru logging configuration."""
+
+    level: Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_dir: str = "logs"
+    file_enabled: bool = False
+    rotation: str = "10 MB"
+    retention: str = "7 days"
+    serialize: bool = False
+
+
+class DeviceConfig(BaseModel):
+    """Hardware acceleration preferences."""
+
+    prefer_gpu: bool = True
+    force_cpu: bool = False
+
+
+class LLMConfig(BaseModel):
+    """Local-first LLM provider configuration (Ollama primary default)."""
+
+    provider: str = "ollama"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2:3b"
+    timeout_seconds: float = Field(default=30.0, gt=0)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+
+
+class SpidyConfig(BaseModel):
+    """Root validated configuration schema for Spidy."""
+
+    app: AppConfig = Field(default_factory=AppConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    device: DeviceConfig = Field(default_factory=DeviceConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge override dictionary into a copy of base."""
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+DIRECT_ENV_ALIASES: dict[str, tuple[str, str]] = {
+    "OLLAMA_BASE_URL": ("llm", "ollama_base_url"),
+    "OLLAMA_MODEL": ("llm", "ollama_model"),
+}
+
+
+def _parse_env_overrides(env_map: dict[str, str | None], prefix: str = ENV_PREFIX) -> dict[str, Any]:
+    """Convert SPIDY_SECTION__KEY and standard OLLAMA_* pairs into nested dictionaries."""
+    nested: dict[str, Any] = {}
+
+    # Apply direct standard aliases first (e.g. OLLAMA_BASE_URL, OLLAMA_MODEL)
+    for env_key, (section, field_name) in DIRECT_ENV_ALIASES.items():
+        val = env_map.get(env_key)
+        if val is not None and val != "":
+            nested.setdefault(section, {})[field_name] = val
+
+    # Apply SPIDY_-prefixed overrides (take precedence over aliases)
+    for raw_key, raw_value in env_map.items():
+        if raw_value is None or not raw_key.startswith(prefix):
+            continue
+        trimmed = raw_key[len(prefix) :]
+        parts = [p.lower() for p in trimmed.split("__") if p]
+        if not parts:
+            continue
+        cursor = nested
+        for part in parts[:-1]:
+            existing = cursor.get(part)
+            if not isinstance(existing, dict):
+                existing = {}
+                cursor[part] = existing
+            cursor = existing
+        cursor[parts[-1]] = raw_value
+    return nested
+
+
+class ConfigManager:
+    """Loads, merges, and validates Spidy configuration.
+
+    Precedence (highest to lowest):
+    1. Process environment variables (`SPIDY_<SECTION>__<KEY>`)
+    2. `.env` file values (`SPIDY_<SECTION>__<KEY>`)
+    3. YAML configuration file (`config/spidy_config.yaml`)
+    4. Pydantic model defaults
+    """
+
+    def __init__(
+        self,
+        config_path: Path | str = Path("config/spidy_config.yaml"),
+        env_path: Path | str | None = Path(".env"),
+        *,
+        strict: bool = False,
+        use_os_environ: bool = True,
+    ) -> None:
+        self._config_path = Path(config_path)
+        self._env_path = Path(env_path) if env_path is not None else None
+        self._strict = strict
+        self._use_os_environ = use_os_environ
+        self._config: SpidyConfig | None = None
+
+    @property
+    def config_path(self) -> Path:
+        return self._config_path
+
+    @property
+    def config(self) -> SpidyConfig:
+        if self._config is None:
+            return self.load()
+        return self._config
+
+    def load(self) -> SpidyConfig:
+        """Load YAML + .env + environment overrides and validate via Pydantic."""
+        data: dict[str, Any] = {}
+
+        if self._config_path.exists():
+            raw_yaml = yaml.safe_load(self._config_path.read_text(encoding="utf-8"))
+            if raw_yaml is not None:
+                if not isinstance(raw_yaml, dict):
+                    raise ValueError(f"YAML config at {self._config_path} must be a mapping")
+                data = _deep_merge(data, raw_yaml)
+        elif self._strict:
+            raise FileNotFoundError(f"Configuration file not found: {self._config_path}")
+
+        if self._env_path is not None and self._env_path.exists():
+            dotenv_map = dotenv_values(self._env_path)
+            data = _deep_merge(data, _parse_env_overrides(dict(dotenv_map)))
+
+        if self._use_os_environ:
+            data = _deep_merge(data, _parse_env_overrides(dict(os.environ)))
+
+        self._config = SpidyConfig.model_validate(data)
+        return self._config
+
+    def reload(self) -> SpidyConfig:
+        """Force re-reading configuration from disk and environment."""
+        self._config = None
+        return self.load()
