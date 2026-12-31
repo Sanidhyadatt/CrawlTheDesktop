@@ -15,6 +15,7 @@ from spidy.brain.planner import Planner, ToolRouter
 from spidy.core.event_bus import EventBus
 from spidy.core.events import (
     AssistantResponseEvent,
+    BrainResponseReadyEvent,
     DecisionMadeEvent,
     IntentClassifiedEvent,
     UserInputEvent,
@@ -112,6 +113,15 @@ class Brain:
                 intent=intent_result.intent,
             )
             await self._event_bus.publish(response_event)
+            await self._event_bus.publish(
+                BrainResponseReadyEvent(
+                    source="brain",
+                    text=response_event.text,
+                    session_id=session_id,
+                    route=response_event.route,
+                    intent=response_event.intent,
+                )
+            )
             return response_event
 
         self._conversation_manager.add_turn(session_id, "user", event.text)
@@ -147,4 +157,15 @@ class Brain:
             metadata=dict(exec_result.metadata),
         )
         await self._event_bus.publish(response_event)
+        await self._event_bus.publish(
+            BrainResponseReadyEvent(
+                source="brain",
+                text=exec_result.text,
+                session_id=session_id,
+                route=exec_result.route.value,
+                intent=intent_result.intent,
+                skill_used=exec_result.skill_used,
+                metadata=dict(exec_result.metadata),
+            )
+        )
         return response_event

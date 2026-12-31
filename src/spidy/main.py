@@ -132,13 +132,27 @@ async def run_text_mode(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Synchronous CLI entrypoint."""
+    """Synchronous CLI/UI entrypoint.
+
+    - `--text-mode`: runs interactive terminal chat over EventBus.
+    - default (no `--text-mode`): launches the PySide6 Desktop Pet, Dashboard, and System Tray,
+      degrading gracefully if PySide6 is not installed.
+    """
     args = parse_args(argv)
     if args.text_mode:
         asyncio.run(run_text_mode(config_path=args.config))
         return 0
-    print("Run with --text-mode to start the interactive terminal chat.")
-    return 0
+
+    try:
+        from spidy.ui.app import run_ui_app
+    except ImportError as exc:
+        print(
+            f"PySide6 UI dependencies are unavailable ({exc}). "
+            "Install PySide6 or run with `python -m spidy.main --text-mode`."
+        )
+        return 1
+
+    return run_ui_app(config_path=args.config)
 
 
 if __name__ == "__main__":

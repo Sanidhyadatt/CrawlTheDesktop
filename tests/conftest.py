@@ -28,3 +28,12 @@ def logging_manager() -> Generator[LoggingManager, None, None]:
     yield mgr
     mgr.shutdown()
     logger.remove()
+
+
+@pytest.fixture(scope="session")
+def qapp() -> Generator[object, None, None]:
+    """Provide a single headless QApplication for all PySide6 widget tests."""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    yield app

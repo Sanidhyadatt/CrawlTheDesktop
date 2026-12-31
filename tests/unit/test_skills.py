@@ -162,7 +162,13 @@ async def test_app_launch_skill_mocked_popen(monkeypatch: pytest.MonkeyPatch) ->
 
 async def test_timer_skill_emits_timer_completed_event(event_bus: EventBus) -> None:
     completed: list[TimerCompletedEvent] = []
-    event_bus.subscribe(TimerCompletedEvent, lambda e: completed.append(e))
+    done = asyncio.Event()
+
+    def _on_done(event: TimerCompletedEvent) -> None:
+        completed.append(event)
+        done.set()
+
+    event_bus.subscribe(TimerCompletedEvent, _on_done)
 
     skill = TimerSkill(event_bus=event_bus)
     assert skill.permission_tier is PermissionTier.T1
@@ -171,7 +177,7 @@ async def test_timer_skill_emits_timer_completed_event(event_bus: EventBus) -> N
     assert res.success is True
     assert "Coffee" in res.output
 
-    await asyncio.sleep(0.06)
+    await asyncio.wait_for(done.wait(), timeout=2.0)
     assert len(completed) == 1
     assert completed[0].label == "Coffee"
 

@@ -133,3 +133,28 @@ class TimerCompletedEvent(BaseEvent):
     timer_id: str
     label: str
     duration_seconds: float
+
+
+class BrainResponseReadyEvent(BaseEvent):
+    """Emitted when Brain finishes generating a response for the UI overlay."""
+
+    text: str
+    session_id: str = "default"
+    route: str = ""
+    intent: str = ""
+    skill_used: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class PetReactionEvent(BaseEvent):
+    """Emitted by mini-games or skills to trigger an animation reaction on DesktopPet."""
+
+    reaction: str
+    source_game: str = ""
+    message: str = ""
+
+
+class DashboardToggleEvent(BaseEvent):
+    """Emitted to show, hide, or toggle the floating Dashboard overlay."""
+
+    show: bool | None = None
