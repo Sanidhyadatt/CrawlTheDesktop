@@ -68,12 +68,16 @@ class VoiceConfig(BaseModel):
     """Local offline voice pipeline configuration (wake word, STT, TTS)."""
 
     enabled: bool = False
+    input_device: int | str | None = None
     wake_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
+    vad_rms_threshold: float = Field(default=0.008, ge=0.0, le=1.0)
     allow_interruptions: bool = True
     stt_model: str = "base.en"
     tts_voice: str = "en_US-lessac-high"
     models_dir: str = ""
     sample_rate: int = Field(default=16000, gt=0)
+    ptt_max_seconds: float = Field(default=8.0, gt=0.0)
+    ptt_silence_seconds: float = Field(default=1.2, gt=0.0)
 
     def resolved_models_dir(self) -> Path:
         if self.models_dir.strip():

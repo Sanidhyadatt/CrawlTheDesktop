@@ -28,10 +28,14 @@ llm:
 
 voice:
   enabled: false
+  input_device: null
   wake_sensitivity: 0.5
+  vad_rms_threshold: 0.008
   allow_interruptions: true
   stt_model: "base.en"
   tts_voice: "en_US-lessac-high"
   models_dir: ""
   sample_rate: 16000
+  ptt_max_seconds: 8.0
+  ptt_silence_seconds: 1.2
 

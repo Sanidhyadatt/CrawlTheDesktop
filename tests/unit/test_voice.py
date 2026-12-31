@@ -26,7 +26,13 @@ from spidy.core.events import (
 from spidy.ui.bridge import AsyncEventBridge
 from spidy.ui.dashboard import DashboardOverlay
 from spidy.ui.pet import DesktopPet
-from spidy.voice.audio_capture import AudioCaptureEngine
+from spidy.voice.audio_capture import (
+    AudioCaptureEngine,
+    compute_rms_float32,
+    float32_bytes_to_samples,
+    resample_to_16k_float32,
+    samples_to_float32_bytes,
+)
 from spidy.voice.engine import VoiceEngine
 from spidy.voice.stt import STTEngine, TranscriptionResult
 from spidy.voice.tts import TTSEngine
@@ -255,3 +261,143 @@ def test_dashboard_and_pet_react_to_voice_events(qapp: object, tmp_path: Path) -
         pet.close()
         dash.close()
         bridge.stop()
+
+
+def test_audio_capture_windows_48khz_fallback_device_selection_and_resampling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate a Windows mic that rejects 16000 Hz and only opens at its 48000 Hz default_samplerate
+    captured_kwargs: list[dict[str, object]] = []
+    mock_stream = MagicMock(spec=["start", "stop", "close"])
+
+    def _fake_input_stream(**kwargs: object) -> MagicMock:
+        captured_kwargs.append(dict(kwargs))
+        if kwargs.get("samplerate") == 16000:
+            raise RuntimeError("Invalid sample rate 16000")
+        return mock_stream
+
+    def _fake_query_devices(device: object = None, kind: str | None = None) -> object:
+        if device is None and kind is None:
+            return [
+                {"name": "Speakers", "max_input_channels": 0, "default_samplerate": 48000.0},
+                {"name": "USB Studio Mic", "max_input_channels": 1, "default_samplerate": 48000.0},
+            ]
+        return {"index": 1, "name": "USB Studio Mic", "default_samplerate": 48000.0}
+
+    mock_sd = SimpleNamespace(InputStream=_fake_input_stream, query_devices=_fake_query_devices)
+
+    def _only_sd(name: str) -> object:
+        if name == "sounddevice":
+            return mock_sd
+        raise ImportError(f"Missing {name}")
+
+    monkeypatch.setattr("spidy.voice.audio_capture.importlib.import_module", _only_sd)
+
+    cap = AudioCaptureEngine(sample_rate=16000, input_device="USB Studio")
+    assert cap.start() is True
+    assert cap.active_device_name == "USB Studio Mic"
+    assert cap.actual_sample_rate == 48000
+    assert [c["samplerate"] for c in captured_kwargs] == [16000, 48000]
+    assert captured_kwargs[-1]["device"] == 1
+
+    # Resample 480 samples at 48 kHz (10 ms) -> 160 mono float32 samples at 16 kHz
+    raw_48k = samples_to_float32_bytes([0.25] * 480)
+    resampled = resample_to_16k_float32(raw_48k, 48000, target_rate=16000, input_format="float32")
+    out_samples = float32_bytes_to_samples(resampled)
+    assert len(out_samples) == 160
+    assert abs(compute_rms_float32(resampled) - 0.25) < 1e-3
+    cap.stop()
+
+
+def test_wake_word_vad_rms_threshold_and_whisper_transcript() -> None:
+    detector = WakeWordDetector(vad_rms_threshold=0.008)
+    assert detector.vad_rms_threshold == 0.008
+
+    quiet = samples_to_float32_bytes([0.002] * 320)
+    speech = samples_to_float32_bytes([0.05] * 320)
+
+    is_sp_quiet, rms_quiet = detector.is_speech(quiet)
+    assert is_sp_quiet is False
+    assert rms_quiet < 0.008
+
+    is_sp_loud, rms_loud = detector.is_speech(speech)
+    assert is_sp_loud is True
+    assert rms_loud >= 0.008
+
+    # Raw Whisper wake-word transcript matching
+    hit = detector.check_whisper_transcript("Hey Spidy, what time is it?")
+    assert hit.detected is True
+    assert "spidy" in hit.wake_word
+
+    miss = detector.check_whisper_transcript("Just background television chatter")
+    assert miss.detected is False
+
+
+async def test_dashboard_mic_ptt_bypasses_wake_word_and_auto_stops_on_silence(
+    event_bus: EventBus,
+) -> None:
+    import asyncio
+
+    transcripts: list[TranscriptReadyEvent] = []
+    user_inputs: list[UserInputEvent] = []
+    done = asyncio.Event()
+
+    event_bus.subscribe(TranscriptReadyEvent, lambda e: transcripts.append(e))
+
+    def _on_user_input(event: UserInputEvent) -> None:
+        user_inputs.append(event)
+        done.set()
+
+    event_bus.subscribe(UserInputEvent, _on_user_input)
+
+    cap = AudioCaptureEngine(sample_rate=16000)
+    # Prevent trying to open real audio hardware in headless tests
+    cap.start = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    mock_ww = MagicMock(spec=WakeWordDetector)
+    mock_ww.is_available = False
+
+    mock_stt = MagicMock(spec=STTEngine)
+
+    async def _fake_transcribe(
+        audio_bytes: bytes, *, sample_rate: int = 16000, input_format: str = "float32"
+    ) -> TranscriptionResult:
+        assert len(audio_bytes) > 0
+        return TranscriptionResult(text="open notepad", language="en", confidence=0.95)
+
+    mock_stt.transcribe = _fake_transcribe
+    mock_tts = MagicMock(spec=TTSEngine)
+
+    engine = VoiceEngine(
+        event_bus=event_bus,
+        config=VoiceConfig(
+            enabled=False,
+            vad_rms_threshold=0.008,
+            ptt_silence_seconds=0.05,
+            ptt_max_seconds=2.0,
+        ),
+        audio_capture=cap,
+        wake_word=mock_ww,
+        stt=mock_stt,
+        tts=mock_tts,
+    )
+    engine.attach()
+
+    # Clicking Dashboard Mic sends toggle_ptt -> bypasses wake word and enters LISTENING
+    await event_bus.publish(VoiceControlEvent(action="toggle_ptt", session_id="ptt-sess"))
+    assert engine.state is VoiceState.LISTENING
+    mock_ww.process_frame.assert_not_called()
+
+    # Feed 20 ms of speech followed by 60 ms of silence -> auto-stops and transcribes!
+    cap.dispatch_frame(samples_to_float32_bytes([0.1] * 320))
+    cap.dispatch_frame(samples_to_float32_bytes([0.0] * 960))
+
+    await asyncio.wait_for(done.wait(), timeout=2.0)
+    assert len(transcripts) == 1
+    assert transcripts[0].text == "open notepad"
+    assert len(user_inputs) == 1
+    assert user_inputs[0].text == "open notepad"
+    assert user_inputs[0].session_id == "ptt-sess"
+    mock_ww.process_frame.assert_not_called()
+
+    engine.detach()

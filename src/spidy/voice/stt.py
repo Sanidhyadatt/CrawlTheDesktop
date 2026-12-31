@@ -13,6 +13,7 @@ from typing import Any
 from loguru import logger
 
 from spidy.core.device import DeviceManager
+from spidy.voice.audio_capture import float32_bytes_to_pcm16
 
 
 @dataclass(frozen=True)
@@ -90,15 +91,41 @@ class STTEngine:
             return True
         except Exception as exc:  # noqa: BLE001
             logger.bind(module="stt").debug(
-                "faster-whisper unavailable; local STT disabled gracefully: {}",
+                "[MIC] faster-whisper unavailable; local STT disabled gracefully: {}",
                 exc,
             )
             self._model = None
             self._available = False
             return False
 
-    def _transcribe_sync(self, audio_pcm: bytes, sample_rate: int) -> TranscriptionResult:
-        if not audio_pcm:
+    def _prepare_whisper_input(
+        self, audio_bytes: bytes, sample_rate: int, input_format: str
+    ) -> Any:
+        """Return a 16 kHz mono float32 ndarray when numpy is available, else an in-memory WAV."""
+        if input_format == "float32" and sample_rate == 16000:
+            try:
+                np = importlib.import_module("numpy")
+                return np.frombuffer(audio_bytes, dtype=np.float32).copy()
+            except ImportError:
+                pcm16 = float32_bytes_to_pcm16(audio_bytes)
+        elif input_format == "float32":
+            pcm16 = float32_bytes_to_pcm16(audio_bytes)
+        else:
+            pcm16 = audio_bytes
+
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)  # 16-bit PCM
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm16)
+        wav_buf.seek(0)
+        return wav_buf
+
+    def _transcribe_sync(
+        self, audio_bytes: bytes, sample_rate: int, input_format: str
+    ) -> TranscriptionResult:
+        if not audio_bytes:
             return TranscriptionResult(
                 text="",
                 device=self._device,
@@ -111,18 +138,18 @@ class STTEngine:
                 compute_type=self._compute_type,
             )
 
-        wav_buf = io.BytesIO()
-        with wave.open(wav_buf, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)  # 16-bit PCM
-            wf.setframerate(sample_rate)
-            wf.writeframes(audio_pcm)
-        wav_buf.seek(0)
-
-        segments, info = self._model.transcribe(wav_buf, beam_size=1)
+        whisper_input = self._prepare_whisper_input(audio_bytes, sample_rate, input_format)
+        segments, info = self._model.transcribe(whisper_input, beam_size=1)
         text = " ".join(str(getattr(seg, "text", "")).strip() for seg in segments).strip()
         language = str(getattr(info, "language", "en"))
         confidence = float(getattr(info, "language_probability", 1.0))
+
+        logger.bind(module="stt").info(
+            "[MIC] Whisper raw transcript: {!r} (lang={}, conf={:.2f})",
+            text,
+            language,
+            confidence,
+        )
         return TranscriptionResult(
             text=text,
             language=language,
@@ -131,6 +158,12 @@ class STTEngine:
             compute_type=self._compute_type,
         )
 
-    async def transcribe(self, audio_pcm: bytes, *, sample_rate: int = 16000) -> TranscriptionResult:
-        """Transcribe 16-bit mono PCM audio asynchronously without blocking the event loop."""
-        return await asyncio.to_thread(self._transcribe_sync, audio_pcm, sample_rate)
+    async def transcribe(
+        self,
+        audio_pcm: bytes,
+        *,
+        sample_rate: int = 16000,
+        input_format: str = "float32",
+    ) -> TranscriptionResult:
+        """Transcribe 16 kHz mono float32 (or int16) audio asynchronously off the event loop."""
+        return await asyncio.to_thread(self._transcribe_sync, audio_pcm, sample_rate, input_format)

@@ -1,8 +1,10 @@
-"""VoiceEngine state machine orchestrating local wake-word, STT, TTS, and EventBus."""
+"""VoiceEngine state machine orchestrating local wake-word, PTT speech window, STT, TTS, and EventBus."""
 
 from __future__ import annotations
 
 import asyncio
+
+from loguru import logger
 
 from spidy.core.config import VoiceConfig
 from spidy.core.device import DeviceManager
@@ -16,7 +18,7 @@ from spidy.core.events import (
     VoiceStateChangedEvent,
     WakeWordDetectedEvent,
 )
-from spidy.voice.audio_capture import AudioCaptureEngine
+from spidy.voice.audio_capture import AudioCaptureEngine, compute_rms_float32
 from spidy.voice.stt import STTEngine
 from spidy.voice.tts import TTSEngine
 from spidy.voice.wake_word import WakeWordDetector
@@ -44,10 +46,14 @@ class VoiceEngine:
         self._config = config or VoiceConfig()
         models_dir = self._config.resolved_models_dir()
 
-        self._audio = audio_capture or AudioCaptureEngine(sample_rate=self._config.sample_rate)
+        self._audio = audio_capture or AudioCaptureEngine(
+            sample_rate=self._config.sample_rate,
+            input_device=self._config.input_device,
+        )
         self._wake_word = wake_word or WakeWordDetector(
             models_dir=models_dir,
             sensitivity=self._config.wake_sensitivity,
+            vad_rms_threshold=self._config.vad_rms_threshold,
         )
         self._stt = stt or STTEngine(
             model_name=self._config.stt_model,
@@ -66,6 +72,13 @@ class VoiceEngine:
         self._audio_buffer = bytearray()
         self._active_session_id: str = "ui-session"
         self._loop: asyncio.AbstractEventLoop | None = None
+
+        # Push-to-Talk speech window & silence auto-stop tracking
+        self._ptt_bypass_wake: bool = False
+        self._speech_detected: bool = False
+        self._silence_seconds: float = 0.0
+        self._ptt_timeout_task: asyncio.Task[None] | None = None
+        self._finishing_ptt: bool = False
 
     @property
     def state(self) -> VoiceState:
@@ -110,10 +123,16 @@ class VoiceEngine:
         """Unsubscribe VoiceEngine from EventBus and audio capture."""
         if not self._attached:
             return
+        self._cancel_ptt_timeout()
         self._event_bus.unsubscribe(BrainResponseReadyEvent, self._on_brain_response)
         self._event_bus.unsubscribe(VoiceControlEvent, self._on_voice_control)
         self._audio.remove_callback(self._on_audio_frame)
         self._attached = False
+
+    def _cancel_ptt_timeout(self) -> None:
+        if self._ptt_timeout_task is not None and not self._ptt_timeout_task.done():
+            self._ptt_timeout_task.cancel()
+        self._ptt_timeout_task = None
 
     async def start(self) -> bool:
         """Start wake-word detection if microphone and model are available."""
@@ -133,7 +152,9 @@ class VoiceEngine:
 
     async def stop(self) -> None:
         """Stop microphone capture, cancel TTS, and return to SLEEPING."""
+        self._cancel_ptt_timeout()
         self._voice_active = False
+        self._ptt_bypass_wake = False
         self._tts.stop()
         self._audio.stop()
         self._audio_buffer.clear()
@@ -144,14 +165,46 @@ class VoiceEngine:
         if muted:
             self._tts.stop()
 
-    def _on_audio_frame(self, pcm_bytes: bytes) -> None:
-        """Audio capture callback (may run on an audio worker thread)."""
-        if self._state is VoiceState.LISTENING:
-            self._audio_buffer.extend(pcm_bytes)
+    def _on_audio_frame(self, float32_bytes: bytes) -> None:
+        """Audio capture callback receiving 16 kHz mono float32 bytes."""
+        if not float32_bytes:
             return
 
-        if self._state is VoiceState.DETECTING:
-            result = self._wake_word.process_frame(pcm_bytes)
+        if self._state is VoiceState.LISTENING:
+            self._audio_buffer.extend(float32_bytes)
+            rms = compute_rms_float32(float32_bytes)
+            frame_duration = (len(float32_bytes) / 4.0) / float(self._config.sample_rate)
+
+            if rms >= self._config.vad_rms_threshold:
+                if not self._speech_detected:
+                    logger.bind(module="voice_engine").info(
+                        "[MIC] PTT speech started (RMS={:.4f} >= {:.4f})",
+                        rms,
+                        self._config.vad_rms_threshold,
+                    )
+                self._speech_detected = True
+                self._silence_seconds = 0.0
+            else:
+                logger.bind(module="voice_engine").debug(
+                    "[MIC] PTT RMS={:.4f} (silence={:.2f}s)", rms, self._silence_seconds
+                )
+                if self._speech_detected:
+                    self._silence_seconds += frame_duration
+                    if (
+                        self._silence_seconds >= self._config.ptt_silence_seconds
+                        and not self._finishing_ptt
+                        and self._loop is not None
+                        and self._loop.is_running()
+                    ):
+                        self._finishing_ptt = True
+                        asyncio.run_coroutine_threadsafe(
+                            self.finish_listening(session_id=self._active_session_id),
+                            self._loop,
+                        )
+            return
+
+        if self._state is VoiceState.DETECTING and not self._ptt_bypass_wake:
+            result = self._wake_word.process_frame(float32_bytes)
             if result.detected and self._loop is not None and self._loop.is_running():
                 asyncio.run_coroutine_threadsafe(
                     self._handle_wake_trigger(result.wake_word, result.confidence),
@@ -173,8 +226,11 @@ class VoiceEngine:
         *,
         session_id: str = "ui-session",
         reason: str = "push_to_talk",
+        bypass_wake_word: bool = True,
+        auto_stop_window: bool = False,
     ) -> bool:
-        """Transition into LISTENING (interrupting speech if allow_interruptions is True)."""
+        """Transition into LISTENING, bypassing wake-word detection for Dashboard Mic PTT."""
+        self._loop = asyncio.get_running_loop()
         self._active_session_id = session_id
         self._voice_active = True
 
@@ -183,9 +239,32 @@ class VoiceEngine:
                 return False
             self._tts.stop()
 
+        self._cancel_ptt_timeout()
+        self._ptt_bypass_wake = bypass_wake_word
+        self._speech_detected = False
+        self._silence_seconds = 0.0
+        self._finishing_ptt = False
         self._audio_buffer.clear()
+
+        # Ensure live microphone capture is started when user clicks Dashboard Mic
+        if not self._audio.is_running:
+            self._audio.start()
+
         await self._transition(VoiceState.LISTENING, reason=reason)
+
+        if auto_stop_window:
+            self._ptt_timeout_task = asyncio.create_task(self._ptt_window_guard(session_id))
         return True
+
+    async def _ptt_window_guard(self, session_id: str) -> None:
+        """Finish recording automatically after `ptt_max_seconds` if still listening."""
+        try:
+            await asyncio.sleep(self._config.ptt_max_seconds)
+            if self._state is VoiceState.LISTENING and not self._finishing_ptt:
+                self._finishing_ptt = True
+                await self.finish_listening(session_id=session_id)
+        except asyncio.CancelledError:
+            pass
 
     async def finish_listening(
         self,
@@ -193,13 +272,17 @@ class VoiceEngine:
         *,
         session_id: str | None = None,
     ) -> str:
-        """Transcribe captured PCM audio and dispatch TranscriptReadyEvent + UserInputEvent."""
+        """Transcribe captured 16 kHz float32 audio and dispatch directly to Brain."""
+        self._cancel_ptt_timeout()
+        self._ptt_bypass_wake = False
+        self._finishing_ptt = False
+
         target_session = session_id or self._active_session_id
-        pcm = bytes(audio_pcm) if audio_pcm is not None else bytes(self._audio_buffer)
+        audio_bytes = bytes(audio_pcm) if audio_pcm is not None else bytes(self._audio_buffer)
         self._audio_buffer.clear()
 
         await self._transition(VoiceState.PROCESSING, reason="transcribing")
-        result = await self._stt.transcribe(pcm, sample_rate=self._config.sample_rate)
+        result = await self._stt.transcribe(audio_bytes, sample_rate=self._config.sample_rate)
 
         if not result.text:
             next_state = (
@@ -237,7 +320,6 @@ class VoiceEngine:
         await self._transition(VoiceState.SPEAKING, reason="speaking_response")
         await self._tts.speak(event.text)
 
-        # Only transition back if we weren't interrupted into LISTENING
         if self._state is VoiceState.SPEAKING:
             next_state = (
                 VoiceState.DETECTING
@@ -247,7 +329,7 @@ class VoiceEngine:
             await self._transition(next_state, reason="speech_complete")
 
     async def _on_voice_control(self, event: VoiceControlEvent) -> None:
-        """Handle UI voice control events (PTT toggle, mute, interrupt)."""
+        """Handle Dashboard Mic/PTT, Mute, and Interrupt control events."""
         action = event.action.lower()
         if action == "toggle_mute":
             new_muted = (not self._muted) if event.muted is None else bool(event.muted)
@@ -262,7 +344,12 @@ class VoiceEngine:
                 )
                 await self._transition(next_state, reason="interrupted")
         elif action == "start_listening":
-            await self.begin_listening(session_id=event.session_id, reason="ui_ptt")
+            await self.begin_listening(
+                session_id=event.session_id,
+                reason="ui_ptt",
+                bypass_wake_word=True,
+                auto_stop_window=True,
+            )
         elif action == "stop_listening":
             if self._state is VoiceState.LISTENING:
                 await self.finish_listening(session_id=event.session_id)
@@ -270,4 +357,9 @@ class VoiceEngine:
             if self._state is VoiceState.LISTENING:
                 await self.finish_listening(session_id=event.session_id)
             else:
-                await self.begin_listening(session_id=event.session_id, reason="ui_ptt")
+                await self.begin_listening(
+                    session_id=event.session_id,
+                    reason="ui_ptt",
+                    bypass_wake_word=True,
+                    auto_stop_window=True,
+                )
