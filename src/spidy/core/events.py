@@ -158,3 +158,45 @@ class DashboardToggleEvent(BaseEvent):
     """Emitted to show, hide, or toggle the floating Dashboard overlay."""
 
     show: bool | None = None
+
+
+class VoiceState(str, Enum):
+    """Lifecycle states of the local VoiceEngine."""
+
+    SLEEPING = "sleeping"
+    DETECTING = "detecting"
+    LISTENING = "listening"
+    PROCESSING = "processing"
+    SPEAKING = "speaking"
+
+
+class VoiceStateChangedEvent(BaseEvent):
+    """Emitted whenever VoiceEngine transitions between voice states."""
+
+    previous_state: VoiceState
+    current_state: VoiceState
+    reason: str = ""
+
+
+class WakeWordDetectedEvent(BaseEvent):
+    """Emitted when the local wake-word detector triggers."""
+
+    wake_word: str
+    confidence: float = 1.0
+
+
+class TranscriptReadyEvent(BaseEvent):
+    """Emitted after local STT produces a transcription."""
+
+    text: str
+    session_id: str = "ui-session"
+    language: str = "en"
+    confidence: float = 1.0
+
+
+class VoiceControlEvent(BaseEvent):
+    """Emitted by UI controls to start/stop listening, mute, or interrupt voice."""
+
+    action: str
+    muted: bool | None = None
+    session_id: str = "ui-session"

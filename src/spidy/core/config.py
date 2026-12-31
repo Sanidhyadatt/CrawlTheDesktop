@@ -56,6 +56,31 @@ class LLMConfig(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
 
+def default_models_dir() -> Path:
+    """Resolve the default local model cache directory (%APPDATA%\\Spidy\\models on Windows)."""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "Spidy" / "models"
+    return Path.home() / ".local" / "share" / "spidy" / "models"
+
+
+class VoiceConfig(BaseModel):
+    """Local offline voice pipeline configuration (wake word, STT, TTS)."""
+
+    enabled: bool = False
+    wake_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
+    allow_interruptions: bool = True
+    stt_model: str = "base.en"
+    tts_voice: str = "en_US-lessac-high"
+    models_dir: str = ""
+    sample_rate: int = Field(default=16000, gt=0)
+
+    def resolved_models_dir(self) -> Path:
+        if self.models_dir.strip():
+            return Path(self.models_dir).expanduser()
+        return default_models_dir()
+
+
 class SpidyConfig(BaseModel):
     """Root validated configuration schema for Spidy."""
 
@@ -64,6 +89,7 @@ class SpidyConfig(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     device: DeviceConfig = Field(default_factory=DeviceConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    voice: VoiceConfig = Field(default_factory=VoiceConfig)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

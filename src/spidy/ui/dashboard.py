@@ -27,7 +27,11 @@ from spidy.core.events import (
     PermissionDecisionEvent,
     PermissionRequestEvent,
     TimerCompletedEvent,
+    TranscriptReadyEvent,
     UserInputEvent,
+    VoiceControlEvent,
+    VoiceState,
+    VoiceStateChangedEvent,
 )
 from spidy.ui.bridge import AsyncEventBridge
 
@@ -67,7 +71,11 @@ class StatusEyesWidget(QWidget):
 
         colors = {
             "idle": QColor("#6AE3FF"),
+            "detecting": QColor("#6AE3FF"),
+            "listening": QColor("#3CE8B5"),
             "thinking": QColor("#B388FF"),
+            "processing": QColor("#B388FF"),
+            "speaking": QColor("#FFB74D"),
             "ready": QColor("#7CFFA8"),
             "error": QColor("#FF6B8B"),
         }
@@ -80,7 +88,8 @@ class StatusEyesWidget(QWidget):
             painter.drawLine(QPointF(right_cx - 6, cy), QPointF(right_cx + 6, cy))
             return
 
-        pulse = 1.0 + (0.22 * math.sin(self._phase * 3.0) if self._mode == "thinking" else 0.0)
+        pulsing = self._mode in {"thinking", "processing", "listening", "speaking"}
+        pulse = 1.0 + (0.24 * math.sin(self._phase * 3.2) if pulsing else 0.0)
         rx = 6.5 * pulse
         ry = 7.2 * pulse
 
@@ -124,6 +133,8 @@ class DashboardOverlay(QWidget):
         self._messages: list[tuple[str, str]] = []
         self._pending_permission: PermissionRequestEvent | None = None
         self._drag_offset: QPointF | None = None
+        self._voice_muted: bool = False
+        self._mic_listening: bool = False
 
         self.setWindowTitle("Spidy Dashboard")
         self.setWindowFlags(
@@ -148,6 +159,14 @@ class DashboardOverlay(QWidget):
     @property
     def messages(self) -> list[tuple[str, str]]:
         return list(self._messages)
+
+    @property
+    def is_voice_muted(self) -> bool:
+        return self._voice_muted
+
+    @property
+    def is_mic_listening(self) -> bool:
+        return self._mic_listening
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -260,13 +279,24 @@ class DashboardOverlay(QWidget):
         self._perm_frame.hide()
         layout.addWidget(self._perm_frame)
 
-        # Input row
+        # Input row with Mic / Push-to-Talk and Voice Mute toggles
         input_row = QHBoxLayout()
+        self._mic_btn = QPushButton("Mic")
+        self._mic_btn.setToolTip("Push-to-Talk / Toggle Listening")
+        self._mic_btn.clicked.connect(self.toggle_mic)
+
+        self._mute_btn = QPushButton("Voice")
+        self._mute_btn.setToolTip("Mute / Unmute Spoken Replies")
+        self._mute_btn.clicked.connect(self.toggle_mute)
+
         self._input = QLineEdit()
         self._input.setPlaceholderText("Ask Spidy anything or run a skill (e.g. 'help')...")
         self._input.returnPressed.connect(self.send_current_input)
         self._send_btn = QPushButton("Send")
         self._send_btn.clicked.connect(self.send_current_input)
+
+        input_row.addWidget(self._mic_btn)
+        input_row.addWidget(self._mute_btn)
         input_row.addWidget(self._input, stretch=1)
         input_row.addWidget(self._send_btn)
         layout.addLayout(input_row)
@@ -321,6 +351,8 @@ class DashboardOverlay(QWidget):
         self._bridge.brain_thinking.connect(self._on_brain_thinking)
         self._bridge.permission_requested.connect(self._on_permission_requested)
         self._bridge.timer_completed.connect(self._on_timer_completed)
+        self._bridge.voice_state_changed.connect(self._on_voice_state_changed)
+        self._bridge.transcript_ready.connect(self._on_transcript_ready)
 
     def add_message(self, role: str, text: str) -> None:
         """Append a styled chat bubble to the scrollable conversation area."""
@@ -416,6 +448,55 @@ class DashboardOverlay(QWidget):
 
     def _on_timer_completed(self, event: TimerCompletedEvent) -> None:
         self.add_message("assistant", f"[Timer Complete] '{event.label}' finished!")
+
+    def toggle_mic(self) -> bool:
+        """Toggle Push-to-Talk microphone listening via EventBus."""
+        self._mic_listening = not self._mic_listening
+        self._mic_btn.setText("Stop" if self._mic_listening else "Mic")
+        if self._bridge is not None and self._bridge.is_running:
+            self._bridge.publish(
+                VoiceControlEvent(
+                    source="dashboard",
+                    action="toggle_ptt",
+                    session_id=self._session_id,
+                )
+            )
+        return self._mic_listening
+
+    def toggle_mute(self) -> bool:
+        """Toggle spoken TTS mute state via EventBus."""
+        self._voice_muted = not self._voice_muted
+        self._mute_btn.setText("Muted" if self._voice_muted else "Voice")
+        if self._bridge is not None and self._bridge.is_running:
+            self._bridge.publish(
+                VoiceControlEvent(
+                    source="dashboard",
+                    action="toggle_mute",
+                    muted=self._voice_muted,
+                    session_id=self._session_id,
+                )
+            )
+        return self._voice_muted
+
+    def _on_voice_state_changed(self, event: VoiceStateChangedEvent) -> None:
+        state = event.current_state
+        self._mic_listening = state is VoiceState.LISTENING
+        self._mic_btn.setText("Stop" if self._mic_listening else "Mic")
+
+        mode_map = {
+            VoiceState.SLEEPING: ("idle", "Local • Ready"),
+            VoiceState.DETECTING: ("detecting", "Voice • Wake Word Active"),
+            VoiceState.LISTENING: ("listening", "Voice • Listening..."),
+            VoiceState.PROCESSING: ("processing", "Voice • Transcribing..."),
+            VoiceState.SPEAKING: ("speaking", "Voice • Speaking..."),
+        }
+        eye_mode, label = mode_map.get(state, ("idle", "Local • Ready"))
+        self._eyes.set_mode(eye_mode)
+        self._status_label.setText(label)
+
+    def _on_transcript_ready(self, event: TranscriptReadyEvent) -> None:
+        if event.session_id == self._session_id and event.text.strip():
+            self.add_message("user", event.text)
 
     def apply_settings(self) -> dict[str, Any]:
         """Collect settings from the Settings tab and emit settings_updated."""

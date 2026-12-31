@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from spidy.brain.brain import Brain
 from spidy.core.config import ConfigManager
 from spidy.core.core import SpidyCore
-from spidy.core.events import DashboardToggleEvent, PetReactionEvent
+from spidy.core.events import DashboardToggleEvent, PetReactionEvent, VoiceStateChangedEvent
 from spidy.llm.router import LLMRouter
 from spidy.skills.builtins import TimerSkill, register_builtin_skills
 from spidy.skills.registry import SkillRegistry
@@ -22,6 +22,7 @@ from spidy.ui.games.rps import RockPaperScissorsWindow
 from spidy.ui.hotkey import GlobalHotkeyManager
 from spidy.ui.pet import DesktopPet
 from spidy.ui.tray import SystemTrayManager
+from spidy.voice.engine import VoiceEngine
 
 
 class SpidyUIApp:
@@ -39,6 +40,7 @@ class SpidyUIApp:
         self._core = SpidyCore(config_manager=ConfigManager(config_path=config_path))
         self._bridge = AsyncEventBridge(self._core.event_bus)
         self._brain: Brain | None = None
+        self._voice: VoiceEngine | None = None
         self._timer_skill: TimerSkill | None = None
         self._pet: DesktopPet | None = None
         self._dashboard: DashboardOverlay | None = None
@@ -68,6 +70,11 @@ class SpidyUIApp:
         self._brain = Brain(event_bus=bus, llm_router=router, skill_registry=registry)
         self._brain.attach()
 
+        self._voice = VoiceEngine(event_bus=bus, config=self._core.config.voice)
+        self._voice.attach()
+        if self._core.config.voice.enabled:
+            self._bridge.submit_coro(self._voice.start())
+
         self._pet = DesktopPet()
         self._dashboard = DashboardOverlay(bridge=self._bridge, config=self._core.config)
         self._tray = SystemTrayManager()
@@ -90,6 +97,7 @@ class SpidyUIApp:
         # Wire EventBus signals -> UI
         self._bridge.dashboard_toggled.connect(self._on_dashboard_toggled)
         self._bridge.pet_reaction.connect(self._on_pet_reaction)
+        self._bridge.voice_state_changed.connect(self._on_voice_state_changed)
         self._dashboard.settings_updated.connect(self._on_settings_updated)
 
         if self._enable_hotkey:
@@ -108,6 +116,10 @@ class SpidyUIApp:
     def _on_pet_reaction(self, event: PetReactionEvent) -> None:
         if self._pet is not None:
             self._pet.apply_reaction(event.reaction)
+
+    def _on_voice_state_changed(self, event: VoiceStateChangedEvent) -> None:
+        if self._pet is not None:
+            self._pet.set_voice_state(event.current_state)
 
     def _on_settings_updated(self, payload: dict[str, Any]) -> None:
         if self._pet is not None and "calm_mode" in payload:
@@ -142,6 +154,13 @@ class SpidyUIApp:
             self._hotkey.stop()
         if self._timer_skill is not None:
             self._timer_skill.cancel_all()
+        if self._voice is not None:
+            if self._bridge.is_running:
+                try:
+                    self._bridge.submit_coro(self._voice.stop()).result(timeout=3.0)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._voice.detach()
         if self._brain is not None:
             self._brain.detach()
         if self._bridge.is_running:

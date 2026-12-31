@@ -8,6 +8,8 @@ from spidy.core.config import (
     LoggingConfig,
     PrivacyConfig,
     SpidyConfig,
+    VoiceConfig,
+    default_models_dir,
 )
 from spidy.core.core import InvalidStateTransitionError, SpidyCore
 from spidy.core.device import DeviceInfo, DeviceManager
@@ -29,7 +31,12 @@ from spidy.core.events import (
     SkillExecutedEvent,
     SystemErrorEvent,
     TimerCompletedEvent,
+    TranscriptReadyEvent,
     UserInputEvent,
+    VoiceControlEvent,
+    VoiceState,
+    VoiceStateChangedEvent,
+    WakeWordDetectedEvent,
 )
 from spidy.core.logging import LoggingManager
 
@@ -63,5 +70,12 @@ __all__ = [
     "SpidyCore",
     "SystemErrorEvent",
     "TimerCompletedEvent",
+    "TranscriptReadyEvent",
     "UserInputEvent",
+    "VoiceConfig",
+    "VoiceControlEvent",
+    "VoiceState",
+    "VoiceStateChangedEvent",
+    "WakeWordDetectedEvent",
+    "default_models_dir",
 ]

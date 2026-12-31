@@ -26,3 +26,12 @@ llm:
   timeout_seconds: 30.0
   temperature: 0.7
 
+voice:
+  enabled: false
+  wake_sensitivity: 0.5
+  allow_interruptions: true
+  stt_model: "base.en"
+  tts_voice: "en_US-lessac-high"
+  models_dir: ""
+  sample_rate: 16000
+

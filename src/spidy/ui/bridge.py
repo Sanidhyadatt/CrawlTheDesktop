@@ -18,7 +18,9 @@ from spidy.core.events import (
     PermissionRequestEvent,
     PetReactionEvent,
     TimerCompletedEvent,
+    TranscriptReadyEvent,
     UserInputEvent,
+    VoiceStateChangedEvent,
 )
 
 
@@ -35,6 +37,8 @@ class AsyncEventBridge(QObject):
     pet_reaction = Signal(object)
     dashboard_toggled = Signal(object)
     brain_thinking = Signal(bool)
+    voice_state_changed = Signal(object)
+    transcript_ready = Signal(object)
 
     def __init__(self, event_bus: EventBus, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -91,6 +95,8 @@ class AsyncEventBridge(QObject):
         self._event_bus.subscribe(TimerCompletedEvent, self._on_timer_completed)
         self._event_bus.subscribe(PetReactionEvent, self._on_pet_reaction)
         self._event_bus.subscribe(DashboardToggleEvent, self._on_dashboard_toggle)
+        self._event_bus.subscribe(VoiceStateChangedEvent, self._on_voice_state_changed)
+        self._event_bus.subscribe(TranscriptReadyEvent, self._on_transcript_ready)
         self._attached = True
 
     def _detach_subscribers(self) -> None:
@@ -102,6 +108,8 @@ class AsyncEventBridge(QObject):
         self._event_bus.unsubscribe(TimerCompletedEvent, self._on_timer_completed)
         self._event_bus.unsubscribe(PetReactionEvent, self._on_pet_reaction)
         self._event_bus.unsubscribe(DashboardToggleEvent, self._on_dashboard_toggle)
+        self._event_bus.unsubscribe(VoiceStateChangedEvent, self._on_voice_state_changed)
+        self._event_bus.unsubscribe(TranscriptReadyEvent, self._on_transcript_ready)
         self._attached = False
 
     def _on_user_input(self, event: UserInputEvent) -> None:
@@ -122,6 +130,12 @@ class AsyncEventBridge(QObject):
 
     def _on_dashboard_toggle(self, event: DashboardToggleEvent) -> None:
         self.dashboard_toggled.emit(event)
+
+    def _on_voice_state_changed(self, event: VoiceStateChangedEvent) -> None:
+        self.voice_state_changed.emit(event)
+
+    def _on_transcript_ready(self, event: TranscriptReadyEvent) -> None:
+        self.transcript_ready.emit(event)
 
     def submit_coro(self, coro: Coroutine[Any, Any, Any]) -> Future[Any]:
         """Schedule a coroutine on the background asyncio loop."""

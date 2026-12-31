@@ -304,6 +304,7 @@ class DesktopPet(QWidget):
         self._press_global_pos = QPointF()
         self._last_drag_time: float = 0.0
         self._was_dragged = False
+        self._voice_state: str = "sleeping"
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -378,6 +379,15 @@ class DesktopPet(QWidget):
         new_state = self._state_machine.apply_reaction(reaction)
         self.update()
         return new_state
+
+    @property
+    def voice_state(self) -> str:
+        return self._voice_state
+
+    def set_voice_state(self, state: object) -> None:
+        """Update visual audio halo in response to VoiceStateChangedEvent."""
+        self._voice_state = getattr(state, "value", str(state)).lower()
+        self.update()
 
     def _on_tick(self) -> None:
         dt = 0.033
@@ -498,6 +508,18 @@ class DesktopPet(QWidget):
         if state is PetState.SWING:
             painter.setPen(QPen(QColor(220, 235, 255, 190), 2.0))
             painter.drawLine(QPointF(cx, 0), QPointF(cx, cy - 18))
+
+        # Pulsing acoustic halo when listening or speaking
+        if self._voice_state in {"listening", "speaking"}:
+            halo_col = (
+                QColor(60, 232, 181, 120)
+                if self._voice_state == "listening"
+                else QColor(255, 183, 77, 130)
+            )
+            radius = 27.0 + math.sin(self._anim_phase * 2.5) * 4.0
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(halo_col, 2.5))
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         # 8 animated spider legs
         leg_pen = QPen(QColor("#24293D"), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
