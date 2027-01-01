@@ -23,6 +23,7 @@ def register_builtin_skills(
     event_bus: EventBus | None = None,
     notes_dir: Path | str = Path("data/notes"),
     vision_manager: VisionManager | None = None,
+    llm_router: object | None = None,
 ) -> dict[str, object]:
     """Register all built-in Tier 0 and Tier 1 skills into `registry`."""
     skills = [
@@ -30,7 +31,7 @@ def register_builtin_skills(
         HelpSkill(registry),
         TimeSkill(),
         GreetSkill(),
-        ScreenSkill(vision_manager=vision_manager),
+        ScreenSkill(vision_manager=vision_manager, llm_router=llm_router),  # type: ignore[arg-type]
         # Tier 1 (one-time confirmation)
         AppLaunchSkill(),
         TimerSkill(event_bus=event_bus),

@@ -25,6 +25,12 @@ class ActiveWindowObserver:
 
     def __init__(self, *, ignore_titles: tuple[str, ...] = SPIDY_TITLE_PREFIXES) -> None:
         self._ignore_titles = tuple(t.lower() for t in ignore_titles)
+        self._last_external_window: WindowInfo = WindowInfo()
+
+    @property
+    def last_external_window(self) -> WindowInfo:
+        """Most recently observed non-Spidy foreground window."""
+        return self._last_external_window
 
     def _is_spidy_window(self, title: str, pid: int | None, self_pid: int) -> bool:
         if pid is not None and pid == self_pid:
@@ -91,9 +97,17 @@ class ActiveWindowObserver:
             if hwnd:
                 fg_info = self._inspect_hwnd(hwnd, win32gui, win32process, psutil)
                 if not ignore_self or not self._is_spidy_window(fg_info.title, fg_info.pid, self_pid):
+                    if fg_info.title or fg_info.process_name:
+                        self._last_external_window = fg_info
                     return fg_info
 
-            # Foreground window is Spidy itself (or missing): walk visible Z-order windows
+            # Foreground window is Spidy itself: preserve last external window if already tracked
+            if ignore_self and (
+                self._last_external_window.title or self._last_external_window.process_name
+            ):
+                return self._last_external_window
+
+            # Otherwise walk visible Z-order windows behind Spidy
             enum_fn = getattr(win32gui, "EnumWindows", None)
             is_visible = getattr(win32gui, "IsWindowVisible", lambda _h: True)
             is_iconic = getattr(win32gui, "IsIconic", lambda _h: False)
@@ -118,9 +132,10 @@ class ActiveWindowObserver:
                     pass
 
                 if candidates:
+                    self._last_external_window = candidates[0]
                     return candidates[0]
 
-            return WindowInfo()
+            return self._last_external_window
         except Exception as exc:  # noqa: BLE001
             logger.bind(module="observers").debug(
                 "ActiveWindowObserver unavailable; degrading gracefully: {}", exc

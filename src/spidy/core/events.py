@@ -233,3 +233,9 @@ class LiveScreenToggledEvent(BaseEvent):
     """Emitted when the user toggles Live Screen context on or off."""
 
     enabled: bool
+
+
+class LocalOnlyToggledEvent(BaseEvent):
+    """Emitted when the user toggles runtime local_only privacy mode."""
+
+    local_only: bool

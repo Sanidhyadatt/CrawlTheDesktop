@@ -175,6 +175,7 @@ class DecisionEngine:
                 route=DecisionRoute.SKILL,
                 intent=intent,
                 skill_name="screen",
+                params={"prompt": intent_result.raw_text},
                 reason="Describe active window and visible on-screen text.",
             )
 

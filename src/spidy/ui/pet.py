@@ -285,6 +285,7 @@ class DesktopPet(QWidget):
     rps_game_requested = Signal()
     block_puzzle_requested = Signal()
     live_screen_toggle_requested = Signal(bool)
+    local_only_toggle_requested = Signal(bool)
     quit_requested = Signal()
 
     def __init__(
@@ -307,6 +308,7 @@ class DesktopPet(QWidget):
         self._was_dragged = False
         self._voice_state: str = "sleeping"
         self._live_screen_enabled: bool = False
+        self._local_only: bool = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -402,6 +404,17 @@ class DesktopPet(QWidget):
         self._live_screen_enabled = not self._live_screen_enabled
         self.live_screen_toggle_requested.emit(self._live_screen_enabled)
 
+    @property
+    def is_local_only(self) -> bool:
+        return self._local_only
+
+    def set_local_only(self, local_only: bool) -> None:
+        self._local_only = bool(local_only)
+
+    def _toggle_local_only_from_menu(self) -> None:
+        self._local_only = not self._local_only
+        self.local_only_toggle_requested.emit(self._local_only)
+
     def _on_tick(self) -> None:
         dt = 0.033
         self._anim_phase += dt * 6.0
@@ -447,6 +460,13 @@ class DesktopPet(QWidget):
         live_action = QAction(live_label, menu)
         live_action.triggered.connect(self._toggle_live_screen_from_menu)
         menu.addAction(live_action)
+
+        local_label = (
+            "Local-Only Mode: On" if self._local_only else "Local-Only Mode: Off"
+        )
+        local_action = QAction(local_label, menu)
+        local_action.triggered.connect(self._toggle_local_only_from_menu)
+        menu.addAction(local_action)
 
         games_menu = menu.addMenu("Games")
         rps_action = QAction("Rock Paper Scissors", games_menu)

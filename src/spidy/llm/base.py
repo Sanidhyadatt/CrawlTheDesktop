@@ -50,8 +50,9 @@ class LLMProvider(ABC):
         *,
         model: str | None = None,
         temperature: float | None = None,
+        image_jpeg_bytes: bytes | None = None,
     ) -> LLMResponse:
-        """Generate a chat completion from a sequence of messages."""
+        """Generate a chat completion from a sequence of messages (with optional JPEG image)."""
 
     @abstractmethod
     async def health_check(self) -> bool:

@@ -14,6 +14,7 @@ from spidy.core.core import SpidyCore
 from spidy.core.events import (
     DashboardToggleEvent,
     LiveScreenToggledEvent,
+    LocalOnlyToggledEvent,
     PetReactionEvent,
     VoiceStateChangedEvent,
 )
@@ -81,13 +82,20 @@ class SpidyUIApp:
         router = LLMRouter(
             llm_config=cfg.llm,
             privacy_config=cfg.privacy,
+            vision_config=cfg.vision,
             event_bus=bus,
+            active_window_title_fn=lambda: (
+                self._observer_manager.latest_snapshot.active_window.title
+                if self._observer_manager is not None
+                else ""
+            ),
         )
         registry = SkillRegistry(event_bus=bus)
         registered = register_builtin_skills(
             registry,
             event_bus=bus,
             vision_manager=self._vision_manager,
+            llm_router=router,
         )
         timer_skill = registered.get("timer")
         if isinstance(timer_skill, TimerSkill):
@@ -111,8 +119,9 @@ class SpidyUIApp:
             self._bridge.submit_coro(self._voice.start())
 
         self._pet = DesktopPet()
+        self._pet.set_local_only(cfg.privacy.local_only)
         self._dashboard = DashboardOverlay(bridge=self._bridge, config=self._core.config)
-        self._tray = SystemTrayManager()
+        self._tray = SystemTrayManager(local_only=cfg.privacy.local_only)
 
         # Wire Pet -> Dashboard / Games / Quit
         self._pet.dashboard_toggle_requested.connect(
@@ -125,12 +134,22 @@ class SpidyUIApp:
                 LiveScreenToggledEvent(source="pet", enabled=enabled)
             )
         )
+        self._pet.local_only_toggle_requested.connect(
+            lambda local_only: self._bridge.publish(
+                LocalOnlyToggledEvent(source="pet", local_only=local_only)
+            )
+        )
         self._pet.quit_requested.connect(self.shutdown)
 
-        # Wire Tray -> Pet / Dashboard / Quit
+        # Wire Tray -> Pet / Dashboard / Privacy / Quit
         self._tray.toggle_pet_requested.connect(self._toggle_pet_visibility)
         self._tray.open_dashboard_requested.connect(
             lambda: self._bridge.publish(DashboardToggleEvent(source="tray", show=True))
+        )
+        self._tray.toggle_local_only_requested.connect(
+            lambda local_only: self._bridge.publish(
+                LocalOnlyToggledEvent(source="tray", local_only=local_only)
+            )
         )
         self._tray.quit_requested.connect(self.shutdown)
 
@@ -141,6 +160,7 @@ class SpidyUIApp:
         self._bridge.live_screen_toggled.connect(
             lambda ev: self._pet.set_live_screen_enabled(ev.enabled) if self._pet else None
         )
+        self._bridge.local_only_toggled.connect(self._on_local_only_toggled)
         self._dashboard.settings_updated.connect(self._on_settings_updated)
 
         if self._enable_hotkey:
@@ -163,6 +183,12 @@ class SpidyUIApp:
     def _on_voice_state_changed(self, event: VoiceStateChangedEvent) -> None:
         if self._pet is not None:
             self._pet.set_voice_state(event.current_state)
+
+    def _on_local_only_toggled(self, event: LocalOnlyToggledEvent) -> None:
+        if self._pet is not None:
+            self._pet.set_local_only(event.local_only)
+        if self._tray is not None:
+            self._tray.set_local_only(event.local_only)
 
     def _on_settings_updated(self, payload: dict[str, Any]) -> None:
         if self._pet is not None and "calm_mode" in payload:

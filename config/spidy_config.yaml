@@ -4,8 +4,8 @@ app:
   debug: false
 
 privacy:
-  local_only: true
-  allow_external_calls: false
+  local_only: false
+  allow_external_calls: true
 
 logging:
   level: INFO
@@ -20,7 +20,14 @@ device:
   force_cpu: false
 
 llm:
-  provider: ollama
+  provider: gemini_helium
+  provider_order:
+    - gemini_helium
+    - gemini_flash_lite
+    - ollama
+  gemini_models:
+    - gemini-helium
+    - gemini-3.5-flash-lite
   ollama_base_url: "http://127.0.0.1:11434"
   ollama_model: "llama3.2:3b"
   timeout_seconds: 30.0
@@ -57,7 +64,16 @@ memory:
 
 vision:
   enabled: true
+  mode: "auto"
   live_screen_enabled: false
+  sensitive_window_keywords:
+    - password
+    - bitwarden
+    - 1password
+    - bank
+    - incognito
+    - private
+    - ".env"
   ocr_languages:
     - en
   max_ocr_chars: 2000

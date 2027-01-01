@@ -22,6 +22,7 @@ from spidy.core.events import (
     DecisionMadeEvent,
     IntentClassifiedEvent,
     LiveScreenToggledEvent,
+    LocalOnlyToggledEvent,
     MemoryRecalledEvent,
     UserInputEvent,
 )
@@ -91,10 +92,11 @@ class Brain:
         return self._attached
 
     def attach(self) -> None:
-        """Subscribe Brain to UserInputEvent and LiveScreenToggledEvent on EventBus."""
+        """Subscribe Brain to UserInputEvent, LiveScreenToggledEvent, and LocalOnlyToggledEvent."""
         if not self._attached:
             self._event_bus.subscribe(UserInputEvent, self.handle_user_input)
             self._event_bus.subscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
+            self._event_bus.subscribe(LocalOnlyToggledEvent, self._on_local_only_toggled)
             self._attached = True
 
     def detach(self) -> None:
@@ -102,10 +104,14 @@ class Brain:
         if self._attached:
             self._event_bus.unsubscribe(UserInputEvent, self.handle_user_input)
             self._event_bus.unsubscribe(LiveScreenToggledEvent, self._on_live_screen_toggled)
+            self._event_bus.unsubscribe(LocalOnlyToggledEvent, self._on_local_only_toggled)
             self._attached = False
 
     def _on_live_screen_toggled(self, event: LiveScreenToggledEvent) -> None:
         self.live_screen_enabled = bool(event.enabled)
+
+    def _on_local_only_toggled(self, event: LocalOnlyToggledEvent) -> None:
+        self._llm_router.set_local_only(bool(event.local_only))
 
     async def _build_enriched_messages(self, session_id: str, user_text: str) -> list[LLMMessage]:
         """Inject recalled memories, DesktopStateSnapshot, and optional Live Screen into LLM context."""

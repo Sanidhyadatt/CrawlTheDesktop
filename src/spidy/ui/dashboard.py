@@ -25,6 +25,7 @@ from spidy.core.config import SpidyConfig
 from spidy.core.events import (
     BrainResponseReadyEvent,
     LiveScreenToggledEvent,
+    LocalOnlyToggledEvent,
     PermissionDecisionEvent,
     PermissionRequestEvent,
     TimerCompletedEvent,
@@ -367,6 +368,7 @@ class DashboardOverlay(QWidget):
         self._bridge.voice_state_changed.connect(self._on_voice_state_changed)
         self._bridge.transcript_ready.connect(self._on_transcript_ready)
         self._bridge.live_screen_toggled.connect(self._on_live_screen_toggled)
+        self._bridge.local_only_toggled.connect(self._on_local_only_toggled)
 
     def add_message(self, role: str, text: str) -> None:
         """Append a styled chat bubble to the scrollable conversation area."""
@@ -533,6 +535,17 @@ class DashboardOverlay(QWidget):
             "Screen: Live" if self._live_screen_enabled else "Screen: Off"
         )
 
+    def _on_local_only_toggled(self, event: LocalOnlyToggledEvent) -> None:
+        self._local_only_chk.setChecked(bool(event.local_only))
+
+    def toggle_local_only(self) -> bool:
+        """Toggle runtime local_only privacy mode and publish LocalOnlyToggledEvent."""
+        new_val = not self._local_only_chk.isChecked()
+        self._local_only_chk.setChecked(new_val)
+        if self._bridge is not None and self._bridge.is_running:
+            self._bridge.publish(LocalOnlyToggledEvent(source="dashboard", local_only=new_val))
+        return new_val
+
     def apply_settings(self) -> dict[str, Any]:
         """Collect settings from the Settings tab and emit settings_updated."""
         payload = {
@@ -544,6 +557,10 @@ class DashboardOverlay(QWidget):
         }
         self._settings_status.setText("Settings applied.")
         self.settings_updated.emit(payload)
+        if self._bridge is not None and self._bridge.is_running:
+            self._bridge.publish(
+                LocalOnlyToggledEvent(source="dashboard", local_only=bool(payload["local_only"]))
+            )
         return payload
 
     def toggle_visibility(self, show: bool | None = None) -> bool:

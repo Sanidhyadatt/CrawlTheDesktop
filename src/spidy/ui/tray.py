@@ -45,10 +45,12 @@ class SystemTrayManager(QObject):
 
     toggle_pet_requested = Signal()
     open_dashboard_requested = Signal()
+    toggle_local_only_requested = Signal(bool)
     quit_requested = Signal()
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, *, local_only: bool = False, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._local_only = local_only
         self._tray = QSystemTrayIcon(create_spidy_icon(), self)
         self._tray.setToolTip("Spidy Desktop Assistant")
 
@@ -60,6 +62,13 @@ class SystemTrayManager(QObject):
         self._open_dashboard_action = QAction("Open Dashboard", self._menu)
         self._open_dashboard_action.triggered.connect(self.open_dashboard_requested.emit)
         self._menu.addAction(self._open_dashboard_action)
+
+        self._local_only_action = QAction(
+            "Local-Only Mode: On" if local_only else "Local-Only Mode: Off",
+            self._menu,
+        )
+        self._local_only_action.triggered.connect(self._on_toggle_local_only)
+        self._menu.addAction(self._local_only_action)
 
         self._menu.addSeparator()
         self._quit_action = QAction("Quit", self._menu)
@@ -79,6 +88,16 @@ class SystemTrayManager(QObject):
 
     def set_pet_visible(self, visible: bool) -> None:
         self._toggle_pet_action.setText("Hide Pet" if visible else "Show Pet")
+
+    def set_local_only(self, local_only: bool) -> None:
+        self._local_only = bool(local_only)
+        self._local_only_action.setText(
+            "Local-Only Mode: On" if self._local_only else "Local-Only Mode: Off"
+        )
+
+    def _on_toggle_local_only(self) -> None:
+        self.set_local_only(not self._local_only)
+        self.toggle_local_only_requested.emit(self._local_only)
 
     def show(self) -> bool:
         """Show the system tray icon if supported by the current platform."""

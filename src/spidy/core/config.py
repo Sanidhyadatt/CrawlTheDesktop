@@ -47,9 +47,16 @@ class DeviceConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
-    """Local-first LLM provider configuration (Ollama primary default)."""
+    """Multi-LLM provider configuration (Gemini primary + local Ollama fallback)."""
 
     provider: str = "ollama"
+    provider_order: list[str] = Field(
+        default_factory=lambda: ["gemini_helium", "gemini_flash_lite", "ollama"]
+    )
+    gemini_models: list[str] = Field(
+        default_factory=lambda: ["gemini-helium", "gemini-3.5-flash-lite"]
+    )
+    gemini_api_key: str = ""
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2:3b"
     timeout_seconds: float = Field(default=30.0, gt=0)
@@ -126,7 +133,20 @@ class VisionConfig(BaseModel):
     """Screen capture and OCR configuration (M9)."""
 
     enabled: bool = True
+    mode: Literal["auto", "gemini", "local"] = "auto"
     live_screen_enabled: bool = False
+    sensitive_window_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "password",
+            "bitwarden",
+            "1password",
+            "bank",
+            "incognito",
+            "private",
+            ".env",
+        ]
+    )
+    gemini_max_width: int = Field(default=1280, ge=320)
     ocr_languages: list[str] = Field(default_factory=lambda: ["en"])
     max_ocr_chars: int = Field(default=2000, ge=100)
 
@@ -159,6 +179,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 DIRECT_ENV_ALIASES: dict[str, tuple[str, str]] = {
     "OLLAMA_BASE_URL": ("llm", "ollama_base_url"),
     "OLLAMA_MODEL": ("llm", "ollama_model"),
+    "GEMINI_API_KEY": ("llm", "gemini_api_key"),
 }
 
 

@@ -111,6 +111,7 @@ class OllamaClient(LLMProvider):
         *,
         model: str | None = None,
         temperature: float | None = None,
+        image_jpeg_bytes: bytes | None = None,
     ) -> LLMResponse:
         """Send a chat completion request to Ollama's /api/chat endpoint."""
         target_model = model or self._model
